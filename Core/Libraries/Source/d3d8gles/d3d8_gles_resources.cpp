@@ -63,7 +63,10 @@ GXTexture::GXTexture(UINT width, UINT height, UINT levels, D3DFORMAT format)
 	UINT w = width, h = height;
 	m_levels.reserve(levels);
 	for (UINT i = 0; i < levels; ++i) {
-		m_levels.push_back(new GXSurface(w, h, format));
+		GXSurface *s = new GXSurface(w, h, format);
+		s->m_owner = this;
+		s->m_ownerLevel = i;
+		m_levels.push_back(s);
 		w = (w > 1) ? w / 2 : 1;
 		h = (h > 1) ? h / 2 : 1;
 	}
@@ -73,8 +76,45 @@ GXTexture::~GXTexture()
 {
 	for (GXSurface *s : m_levels)
 		s->Release();
-	if (m_gl && SDL_GL_GetCurrentContext())
-		glDeleteTextures(1, &m_gl);
+	if (SDL_GL_GetCurrentContext()) {
+		if (m_fbo) glDeleteFramebuffers(1, &m_fbo);
+		if (m_depthRbo) glDeleteRenderbuffers(1, &m_depthRbo);
+		if (m_gl) glDeleteTextures(1, &m_gl);
+	}
+}
+
+// FBO для render-to-texture (Pillarbox рендерит весь кадр в offscreen-текстуру).
+GLuint GXTexture::gx_ensure_rt()
+{
+	if (m_fbo)
+		return m_fbo;
+	if (m_levels.empty())
+		return 0;
+	const D3DSURFACE_DESC &d = m_levels[0]->m_desc;
+	if (!m_gl) {
+		glGenTextures(1, &m_gl);
+		glBindTexture(GL_TEXTURE_2D, m_gl);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)d.Width, (GLsizei)d.Height,
+		             0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+	}
+	glGenFramebuffers(1, &m_fbo);
+	glBindFramebuffer(GL_FRAMEBUFFER, m_fbo);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_gl, 0);
+	glGenRenderbuffers(1, &m_depthRbo);
+	glBindRenderbuffer(GL_RENDERBUFFER, m_depthRbo);
+	glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, (GLsizei)d.Width, (GLsizei)d.Height);
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_depthRbo);
+	const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	if (status != GL_FRAMEBUFFER_COMPLETE) {
+		GXWARN("FBO incomplete: 0x%x (%ux%u)", status, d.Width, d.Height);
+		return 0;
+	}
+	GXLOG("render target FBO %u (%ux%u)", m_fbo, d.Width, d.Height);
+	return m_fbo;
 }
 
 HRESULT GXTexture::GetLevelDesc(UINT level, D3DSURFACE_DESC *desc)
@@ -127,10 +167,11 @@ void GXTexture::gx_upload_level(UINT level)
 	if (!m_gl) {
 		glGenTextures(1, &m_gl);
 		glBindTexture(GL_TEXTURE_2D, m_gl);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-		                m_levels.size() > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+		// Только уровень 0: движок заполняет не все мипы, а неполная текстура в ES
+		// сэмплируется ЧЁРНЫМ (краш-курс G2). Мип-фильтрация вернётся в G4.
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)m_levels.size() - 1);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 	} else {
 		glBindTexture(GL_TEXTURE_2D, m_gl);
 	}
@@ -142,37 +183,82 @@ void GXTexture::gx_upload_level(UINT level)
 }
 
 /*****************************************************************************
- * Буферы: выгрузка всей системной копии на Unlock. Орфанинг/диапазоны — G4 (перф).
+ * Буферы: выгрузка всей системной копии на Unlock/bind. Орфанинг/диапазоны — G4 (перф).
  */
 
-HRESULT GXVertexBuffer::Unlock()
+void GXVertexBuffer::gx_upload()
 {
 	if (!SDL_GL_GetCurrentContext())
-		return D3D_OK;   // чужой поток: данные останутся в m_data, выгрузка при bind (G2)
+		return;   // чужой поток: данные в m_data, выгрузит draw-путь с рендер-потока
 	if (!m_gl)
 		glGenBuffers(1, &m_gl);
+	else if (!m_dirty)
+		return;
 	GLint prev = 0;
 	glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev);
 	glBindBuffer(GL_ARRAY_BUFFER, m_gl);
 	glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)m_data.size(), m_data.data(),
 	             (m_usage & D3DUSAGE_DYNAMIC) ? GL_STREAM_DRAW : GL_STATIC_DRAW);
 	glBindBuffer(GL_ARRAY_BUFFER, (GLuint)prev);
+	m_dirty = false;
 	GX_GLCHECK();
+}
+
+HRESULT GXVertexBuffer::Unlock()
+{
+	m_dirty = true;
+	gx_upload();
 	return D3D_OK;
 }
 
-HRESULT GXIndexBuffer::Unlock()
+void GXIndexBuffer::gx_upload()
 {
 	if (!SDL_GL_GetCurrentContext())
-		return D3D_OK;
+		return;
 	if (!m_gl)
 		glGenBuffers(1, &m_gl);
+	else if (!m_dirty)
+		return;
 	GLint prev = 0;
 	glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &prev);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_gl);
 	glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)m_data.size(), m_data.data(),
 	             (m_usage & D3DUSAGE_DYNAMIC) ? GL_STREAM_DRAW : GL_STATIC_DRAW);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, (GLuint)prev);
+	m_dirty = false;
 	GX_GLCHECK();
+}
+
+HRESULT GXIndexBuffer::Unlock()
+{
+	m_dirty = true;
+	gx_upload();
 	return D3D_OK;
+}
+
+/*****************************************************************************
+ * GXTexture::gx_bind — флаш отложенных уровней + bind (зовёт draw-путь).
+ */
+
+void GXTexture::gx_bind()
+{
+	if (m_dirtyMask) {
+		const uint32_t mask = m_dirtyMask;
+		for (UINT i = 0; i < m_levels.size(); ++i)
+			if (mask & (1u << i))
+				gx_upload_level(i);
+	}
+	// Диагностика G2 (первые 40 текстур): есть ли в текстуре ненулевые данные.
+	static int diagLeft = 40;
+	if (diagLeft > 0 && !m_levels.empty()) {
+		--diagLeft;
+		const GXSurface *s = m_levels[0];
+		unsigned sum = 0;
+		const size_t n = s->m_bits.size() < 4096 ? s->m_bits.size() : 4096;
+		for (size_t i = 0; i < n; ++i) sum += s->m_bits[i];
+		GXLOG("texdiag %ux%u fmt=%d gl=%u bits=%zu sum=%u",
+		      s->m_desc.Width, s->m_desc.Height, (int)s->m_desc.Format,
+		      m_gl, s->m_bits.size(), sum);
+	}
+	glBindTexture(GL_TEXTURE_2D, m_gl);
 }

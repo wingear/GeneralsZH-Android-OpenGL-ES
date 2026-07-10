@@ -13,6 +13,7 @@
 
 class GXDevice;
 class GXSurface;
+class GXTexture;
 
 // Общая реализация IUnknown: интрузивный счётчик, delete при 0.
 // QueryInterface без разбора IID — движок запрашивает только сам интерфейс.
@@ -46,6 +47,8 @@ public:
 
 	D3DSURFACE_DESC m_desc = {};
 	std::vector<uint8_t> m_bits;   // системная память под LockRect (G1)
+	GXTexture *m_owner = nullptr;  // родительская текстура (для SetRenderTarget→FBO)
+	UINT m_ownerLevel = 0;
 
 private:
 	std::atomic<LONG> m_ref{1};
@@ -82,12 +85,16 @@ public:
 	HRESULT STDMETHODCALLTYPE AddDirtyRect(const RECT *) override { return D3D_OK; }
 
 	void gx_upload_level(UINT level);   // конверсия m_bits уровня → glTexImage2D
+	void gx_bind();                     // флаш dirtyMask + glBindTexture
 	GLuint gx_gl() const { return m_gl; }
+	GLuint gx_ensure_rt();              // FBO с этой текстурой как color attachment (render-to-texture)
 
 private:
 	std::atomic<LONG> m_ref{1};
 	std::vector<GXSurface *> m_levels;
 	GLuint m_gl = 0;
+	GLuint m_fbo = 0;           // render-to-texture (Pillarbox и др.)
+	GLuint m_depthRbo = 0;
 	uint32_t m_dirtyMask = 0;   // уровни, не выгруженные из-за чужого потока (флаш на bind в G2)
 };
 
@@ -114,6 +121,7 @@ public:
 		return D3D_OK;
 	}
 	HRESULT STDMETHODCALLTYPE Unlock() override;
+	void gx_upload();   // m_data → GL-буфер (создаёт при первом вызове)
 	HRESULT STDMETHODCALLTYPE GetDesc(D3DVERTEXBUFFER_DESC *desc) override {
 		if (!desc) return D3DERR_INVALIDCALL;
 		desc->Format = D3DFMT_VERTEXDATA; desc->Type = D3DRTYPE_VERTEXBUFFER;
@@ -129,6 +137,7 @@ private:
 	std::atomic<LONG> m_ref{1};
 	DWORD m_usage; DWORD m_fvf; D3DPOOL m_pool;
 	GLuint m_gl = 0;
+	bool m_dirty = false;
 };
 
 class GXIndexBuffer final : public IDirect3DIndexBuffer8 {
@@ -151,6 +160,7 @@ public:
 		return D3D_OK;
 	}
 	HRESULT STDMETHODCALLTYPE Unlock() override;
+	void gx_upload();   // m_data → GL-буфер (создаёт при первом вызове)
 	HRESULT STDMETHODCALLTYPE GetDesc(D3DINDEXBUFFER_DESC *desc) override {
 		if (!desc) return D3DERR_INVALIDCALL;
 		desc->Format = m_format; desc->Type = D3DRTYPE_INDEXBUFFER;
@@ -166,6 +176,7 @@ private:
 	std::atomic<LONG> m_ref{1};
 	DWORD m_usage; D3DFORMAT m_format; D3DPOOL m_pool;
 	GLuint m_gl = 0;
+	bool m_dirty = false;
 };
 
 /*****************************************************************************
@@ -189,6 +200,21 @@ public:
 	HRESULT STDMETHODCALLTYPE SetViewport(const D3DVIEWPORT8 *vp) override;
 	HRESULT STDMETHODCALLTYPE GetDisplayMode(D3DDISPLAYMODE *mode) override;
 	HRESULT STDMETHODCALLTYPE GetDeviceCaps(D3DCAPS8 *caps) override;
+
+	// --- G2: конвейер (d3d8_gles_pipeline.cpp) ---
+	HRESULT STDMETHODCALLTYPE SetTransform(D3DTRANSFORMSTATETYPE state, const D3DMATRIX *m) override;
+	HRESULT STDMETHODCALLTYPE GetTransform(D3DTRANSFORMSTATETYPE state, D3DMATRIX *m) override;
+	HRESULT STDMETHODCALLTYPE SetVertexShader(DWORD handle) override;
+	HRESULT STDMETHODCALLTYPE GetVertexShader(DWORD *handle) override;
+	HRESULT STDMETHODCALLTYPE SetStreamSource(UINT stream, IDirect3DVertexBuffer8 *vb, UINT stride) override;
+	HRESULT STDMETHODCALLTYPE SetIndices(IDirect3DIndexBuffer8 *ib, UINT baseVertexIndex) override;
+	HRESULT STDMETHODCALLTYPE SetTexture(DWORD stage, IDirect3DBaseTexture8 *tex) override;
+	HRESULT STDMETHODCALLTYPE SetRenderState(D3DRENDERSTATETYPE state, DWORD value) override;
+	HRESULT STDMETHODCALLTYPE GetRenderState(D3DRENDERSTATETYPE state, DWORD *value) override;
+	HRESULT STDMETHODCALLTYPE DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount) override;
+	HRESULT STDMETHODCALLTYPE DrawIndexedPrimitive(D3DPRIMITIVETYPE type, UINT minIndex, UINT numVertices, UINT startIndex, UINT primCount) override;
+	HRESULT STDMETHODCALLTYPE DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT primCount, const void *data, UINT stride) override;
+	HRESULT STDMETHODCALLTYPE DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE type, UINT minIndex, UINT numVertices, UINT primCount, const void *indexData, D3DFORMAT indexFormat, const void *data, UINT stride) override;
 
 	// --- заглушки (ворклист G1) ---
 	UINT    STDMETHODCALLTYPE GetAvailableTextureMem() override { GX_STUB(256 * 1024 * 1024); }
@@ -216,12 +242,7 @@ public:
 	HRESULT STDMETHODCALLTYPE CopyRects(IDirect3DSurface8 *, const RECT *, UINT, IDirect3DSurface8 *, const POINT *) override { GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE UpdateTexture(IDirect3DBaseTexture8 *, IDirect3DBaseTexture8 *) override { GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE GetFrontBuffer(IDirect3DSurface8 *) override { GX_STUB(D3DERR_NOTAVAILABLE); }
-	HRESULT STDMETHODCALLTYPE SetRenderTarget(IDirect3DSurface8 *, IDirect3DSurface8 *) override { GX_STUB(D3D_OK); }
-	HRESULT STDMETHODCALLTYPE SetTransform(D3DTRANSFORMSTATETYPE, const D3DMATRIX *) override { GX_STUB(D3D_OK); }
-	HRESULT STDMETHODCALLTYPE GetTransform(D3DTRANSFORMSTATETYPE, D3DMATRIX *m) override {
-		if (m) { memset(m, 0, sizeof(*m)); m->_11 = m->_22 = m->_33 = m->_44 = 1.0f; }
-		GX_STUB(D3D_OK);
-	}
+	HRESULT STDMETHODCALLTYPE SetRenderTarget(IDirect3DSurface8 *rt, IDirect3DSurface8 *z) override;
 	HRESULT STDMETHODCALLTYPE MultiplyTransform(D3DTRANSFORMSTATETYPE, const D3DMATRIX *) override { GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE GetViewport(D3DVIEWPORT8 *vp) override {
 		if (vp) { vp->X = 0; vp->Y = 0; vp->Width = m_width; vp->Height = m_height; vp->MinZ = 0.0f; vp->MaxZ = 1.0f; }
@@ -235,8 +256,6 @@ public:
 	HRESULT STDMETHODCALLTYPE GetLightEnable(DWORD, WINBOOL *e) override { if (e) *e = FALSE; GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE SetClipPlane(DWORD, const float *) override { GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE GetClipPlane(DWORD, float *p) override { if (p) memset(p, 0, sizeof(float) * 4); GX_STUB(D3D_OK); }
-	HRESULT STDMETHODCALLTYPE SetRenderState(D3DRENDERSTATETYPE, DWORD) override { GX_STUB(D3D_OK); }
-	HRESULT STDMETHODCALLTYPE GetRenderState(D3DRENDERSTATETYPE, DWORD *v) override { if (v) *v = 0; GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE BeginStateBlock() override { GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE EndStateBlock(DWORD *token) override { if (token) *token = 1; GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE ApplyStateBlock(DWORD) override { GX_STUB(D3D_OK); }
@@ -246,7 +265,6 @@ public:
 	HRESULT STDMETHODCALLTYPE SetClipStatus(const D3DCLIPSTATUS8 *) override { GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE GetClipStatus(D3DCLIPSTATUS8 *cs) override { if (cs) memset(cs, 0, sizeof(*cs)); GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE GetTexture(DWORD, IDirect3DBaseTexture8 **t) override { if (t) *t = nullptr; GX_STUB(D3D_OK); }
-	HRESULT STDMETHODCALLTYPE SetTexture(DWORD, IDirect3DBaseTexture8 *) override { GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE GetTextureStageState(DWORD, D3DTEXTURESTAGESTATETYPE, DWORD *v) override { if (v) *v = 0; GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE SetTextureStageState(DWORD, D3DTEXTURESTAGESTATETYPE, DWORD) override { GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE ValidateDevice(DWORD *passes) override { if (passes) *passes = 1; GX_STUB(D3D_OK); }
@@ -255,22 +273,14 @@ public:
 	HRESULT STDMETHODCALLTYPE GetPaletteEntries(UINT, PALETTEENTRY *) override { GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE SetCurrentTexturePalette(UINT) override { GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE GetCurrentTexturePalette(UINT *n) override { if (n) *n = 0; GX_STUB(D3D_OK); }
-	HRESULT STDMETHODCALLTYPE DrawPrimitive(D3DPRIMITIVETYPE, UINT, UINT) override { GX_STUB(D3D_OK); }
-	HRESULT STDMETHODCALLTYPE DrawIndexedPrimitive(D3DPRIMITIVETYPE, UINT, UINT, UINT, UINT) override { GX_STUB(D3D_OK); }
-	HRESULT STDMETHODCALLTYPE DrawPrimitiveUP(D3DPRIMITIVETYPE, UINT, const void *, UINT) override { GX_STUB(D3D_OK); }
-	HRESULT STDMETHODCALLTYPE DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE, UINT, UINT, UINT, const void *, D3DFORMAT, const void *, UINT) override { GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE ProcessVertices(UINT, UINT, UINT, IDirect3DVertexBuffer8 *, DWORD) override { GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE CreateVertexShader(const DWORD *, const DWORD *, DWORD *shader, DWORD) override { if (shader) *shader = 0; GX_STUB(D3DERR_NOTAVAILABLE); }
-	HRESULT STDMETHODCALLTYPE SetVertexShader(DWORD) override { GX_STUB(D3D_OK); }
-	HRESULT STDMETHODCALLTYPE GetVertexShader(DWORD *h) override { if (h) *h = 0; GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE DeleteVertexShader(DWORD) override { GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE SetVertexShaderConstant(DWORD, const void *, DWORD) override { GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE GetVertexShaderConstant(DWORD, void *, DWORD) override { GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE GetVertexShaderDeclaration(DWORD, void *, DWORD *) override { GX_STUB(D3DERR_NOTAVAILABLE); }
 	HRESULT STDMETHODCALLTYPE GetVertexShaderFunction(DWORD, void *, DWORD *) override { GX_STUB(D3DERR_NOTAVAILABLE); }
-	HRESULT STDMETHODCALLTYPE SetStreamSource(UINT, IDirect3DVertexBuffer8 *, UINT) override { GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE GetStreamSource(UINT, IDirect3DVertexBuffer8 **vb, UINT *stride) override { if (vb) *vb = nullptr; if (stride) *stride = 0; GX_STUB(D3D_OK); }
-	HRESULT STDMETHODCALLTYPE SetIndices(IDirect3DIndexBuffer8 *, UINT) override { GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE GetIndices(IDirect3DIndexBuffer8 **ib, UINT *base) override { if (ib) *ib = nullptr; if (base) *base = 0; GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE CreatePixelShader(const DWORD *, DWORD *shader) override { if (shader) *shader = 0; GX_STUB(D3DERR_NOTAVAILABLE); }
 	HRESULT STDMETHODCALLTYPE SetPixelShader(DWORD) override { GX_STUB(D3D_OK); }
@@ -284,6 +294,11 @@ public:
 	HRESULT STDMETHODCALLTYPE DeletePatch(UINT) override { GX_STUB(D3D_OK); }
 
 private:
+	// gx_ensure_program: компиляция универсального шейдера (лениво);
+	// gx_apply_state: программа+uniform'ы+атрибуты+текстуры перед draw.
+	bool gx_ensure_program();
+	bool gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vboOverride);
+
 	std::atomic<LONG> m_ref{1};
 	SDL_Window *m_win = nullptr;
 	SDL_GLContext m_ctx = nullptr;
@@ -291,6 +306,22 @@ private:
 	UINT m_height = 0;
 	GXSurface *m_backBuffer = nullptr;
 	GXSurface *m_depthStencil = nullptr;
+
+	// --- состояние конвейера (G2) ---
+	D3DMATRIX m_world, m_view, m_proj;
+	DWORD m_fvf = 0;
+	GXVertexBuffer *m_vb = nullptr; UINT m_vbStride = 0;
+	GXIndexBuffer *m_ib = nullptr;  UINT m_ibBase = 0;
+	GXTexture *m_tex[2] = {nullptr, nullptr};
+	DWORD m_rs[256] = {};   // последнее значение каждого renderstate (Get + отложенная семантика G3)
+	// --- render-to-texture ---
+	GLuint m_curFbo = 0;        // 0 = default framebuffer
+	UINT m_rtWidth = 0, m_rtHeight = 0;   // размер текущего таргета (для viewport-флипа)
+	// --- GL-объекты конвейера ---
+	GLuint m_prog = 0;
+	GLint m_locMVP = -1, m_locRhw = -1, m_locScreen = -1, m_locUseTex0 = -1, m_locTex0 = -1;
+	GLint m_locFlipY = -1;
+	GLuint m_scratchVBO = 0, m_scratchIBO = 0;   // для Draw*UP
 };
 
 /*****************************************************************************

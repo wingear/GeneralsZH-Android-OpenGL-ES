@@ -13,6 +13,11 @@ GXDevice::GXDevice(SDL_Window *win, SDL_GLContext ctx, const D3DPRESENT_PARAMETE
 	m_backBuffer   = new GXSurface(m_width, m_height, D3DFMT_A8R8G8B8);
 	m_depthStencil = new GXSurface(m_width, m_height, D3DFMT_D24S8);
 	glViewport(0, 0, (GLsizei)m_width, (GLsizei)m_height);
+	m_rtWidth = m_width;
+	m_rtHeight = m_height;
+	memset(&m_world, 0, sizeof(m_world)); m_world._11 = m_world._22 = m_world._33 = m_world._44 = 1.0f;
+	m_view = m_world;
+	m_proj = m_world;
 }
 
 HRESULT GXDevice::TestCooperativeLevel() { return D3D_OK; }
@@ -35,11 +40,16 @@ HRESULT GXDevice::Clear(DWORD count, const D3DRECT *, DWORD flags,
 	return D3D_OK;
 }
 
+extern int g_gxDrawCalls, g_gxTexturedDraws;   // статистика кадра (pipeline.cpp)
+
 HRESULT GXDevice::Present(const RECT *, const RECT *, HWND, const RGNDATA *)
 {
 	static int frames = 0;
 	SDL_GL_SwapWindow(m_win);
-	if (++frames == 1 || frames % 300 == 0) GXLOG("Present frame=%d", frames);
+	if (++frames == 1 || frames % 300 == 0)
+		GXLOG("Present frame=%d draws=%d textured=%d", frames, g_gxDrawCalls, g_gxTexturedDraws);
+	g_gxDrawCalls = 0;
+	g_gxTexturedDraws = 0;
 	return D3D_OK;
 }
 
@@ -63,8 +73,8 @@ HRESULT GXDevice::GetDepthStencilSurface(IDirect3DSurface8 **out)
 HRESULT GXDevice::SetViewport(const D3DVIEWPORT8 *vp)
 {
 	if (!vp) return D3DERR_INVALIDCALL;
-	// D3D: Y вниз от верхнего края; GL: от нижнего. Кадровый буфер у нас всегда высотой m_height.
-	glViewport((GLint)vp->X, (GLint)(m_height - vp->Y - vp->Height), (GLsizei)vp->Width, (GLsizei)vp->Height);
+	// D3D: Y вниз от верхнего края; GL: от нижнего. Высота — ТЕКУЩЕГО таргета (FBO может отличаться).
+	glViewport((GLint)vp->X, (GLint)(m_rtHeight - vp->Y - vp->Height), (GLsizei)vp->Width, (GLsizei)vp->Height);
 	glDepthRangef(vp->MinZ, vp->MaxZ);
 	return D3D_OK;
 }
