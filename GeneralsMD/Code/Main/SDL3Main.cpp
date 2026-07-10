@@ -354,6 +354,24 @@ int main(int argc, char* argv[])
 			__android_log_print(ANDROID_LOG_WARN, "GeneralsX", "no GameData dir found, CWD unchanged");
 		}
 
+		// GX-GLES: выбор рендер-бэкенда. По умолчанию gles (широкая совместимость);
+		// файл <files>/renderer.txt с содержимым "dxvk" включает DXVK (флагманы).
+		{
+			const char *intBase = SDL_GetAndroidInternalStoragePath(); // SDL-owned, НЕ освобождать
+			char rendererCfg[1024]; rendererCfg[0] = 0;
+			if (intBase) snprintf(rendererCfg, sizeof(rendererCfg), "%s/renderer.txt", intBase);
+			const char *renderer = "gles";
+			FILE *rf = rendererCfg[0] ? fopen(rendererCfg, "r") : nullptr;
+			if (rf) {
+				char buf[16] = {0};
+				if (fgets(buf, sizeof(buf), rf) && strncmp(buf, "dxvk", 4) == 0)
+					renderer = "dxvk";
+				fclose(rf);
+			}
+			setenv("GX_RENDERER", renderer, 1);
+			__android_log_print(ANDROID_LOG_INFO, "GeneralsX", "renderer = %s", renderer);
+		}
+
 		// GeneralsX @feature android-port 07/07/2026 Extract bundled fonts from
 		// APK assets to the GameData filesystem. Android APK assets are invisible
 		// to fopen()/access(), but the engine's FreeType font locator
@@ -727,7 +745,18 @@ int main(int argc, char* argv[])
 
 		// Create SDL3 window with Vulkan support
 		fprintf(stderr, "INFO: Creating SDL3 Vulkan window...\n");
-		Uint32 windowFlags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;  // Start hidden, show after D3D init
+		// GX-GLES: GL-окно для gles-пути, Vulkan-окно для DXVK.
+		const char *gxRenderer = getenv("GX_RENDERER");
+		const bool useGles = (gxRenderer == nullptr) || (strcmp(gxRenderer, "dxvk") != 0);
+		Uint32 windowFlags = (useGles ? SDL_WINDOW_OPENGL : SDL_WINDOW_VULKAN)
+		                   | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;  // Start hidden, show after D3D init
+		if (useGles) {
+			SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+			SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+			SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+			SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+			SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+		}
 #ifdef SAGE_MOBILE
 		// Request a native-resolution drawable (e.g. 2868x1320 instead of the
 		// 956x440 point size). Without this the swapchain renders at point size and

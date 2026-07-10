@@ -603,8 +603,15 @@ bool DX8Wrapper::Init(void * hwnd, bool lite)
 		// soname resolves. Android's linker namespace requires the .so to ship
 		// inside the APK's lib/<abi>/ and be registered via System.loadLibrary
 		// (the SDLActivity does this) before dlopen() can see it.
-		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - Loading libdxvk_d3d8.so...\n");
-		D3D8Lib = LoadLibrary("libdxvk_d3d8.so");
+		// GX-GLES: выбор d3d8-бэкенда, решение принято в SDL3Main (env GX_RENDERER).
+		const char *gxRenderer = getenv("GX_RENDERER");
+		if (gxRenderer != nullptr && strcmp(gxRenderer, "dxvk") == 0) {
+			fprintf(stderr, "DEBUG: DX8Wrapper::Init() - Loading libdxvk_d3d8.so...\n");
+			D3D8Lib = LoadLibrary("libdxvk_d3d8.so");
+		} else {
+			fprintf(stderr, "DEBUG: DX8Wrapper::Init() - Loading libd3d8_gles.so...\n");
+			D3D8Lib = LoadLibrary("libd3d8_gles.so");
+		}
 		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - LoadLibrary result: %p\n", (void*)D3D8Lib);
 		if (D3D8Lib == nullptr) {
 			const char* error = dlerror();
