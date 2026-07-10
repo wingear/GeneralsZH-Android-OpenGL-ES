@@ -6,6 +6,15 @@
 int g_gxDrawCalls = 0;
 int g_gxTexturedDraws = 0;
 
+// Кэш юниформов комбайнера: оверлей пишет юниформы напрямую и инвалидирует его.
+namespace {
+struct GXUniformKey {
+	DWORD c[2][4], a[2][4], tf, afunc, aref;
+};
+GXUniformKey g_lastUniforms;
+bool g_uniformCacheValid = false;
+}
+
 // G2: fixed-function конвейер поверх одного универсального GLSL ES 3.0 шейдера.
 // Матрицы: D3D row-major × row-vector ⇒ память D3D-матрицы без транспонирования
 // эквивалентна GL column-major (M_gl = M_d3d^T автоматически).
@@ -104,6 +113,12 @@ uniform mat4 uWorld;
 uniform bool uRhw;
 uniform vec2 uScreen;
 uniform float uFlipY;   // -1 при рендере в FBO: строка 0 текстуры = верх (D3D-сэмплинг)
+// UV на СТЕЙДЖ: источник (0=набор0, 1=набор1, 2=camera-space позиция texgen)
+// и текстурная матрица (identity если TTF=DISABLE). Шрауд/облака = texgen.
+uniform mat4 uWV;
+uniform ivec2 uUVSrc;
+uniform mat4 uUVMat0;
+uniform mat4 uUVMat1;
 // Вершинный свет (D3D fixed-function, directional): uBaseCol = emissive +
 // ambient-слагаемые (CPU); материальный diffuse — из вершины или uMatDiffuse.
 uniform bool uLighting;
@@ -137,8 +152,12 @@ void main() {
 	} else {
 		vColor = dif;
 	}
-	vUV0 = aUV0;
-	vUV1 = aUV1;
+	vec4 s0 = uUVSrc.x == 2 ? (uWV * vec4(aPos.xyz, 1.0))
+	        : vec4(uUVSrc.x == 1 ? aUV1 : aUV0, 0.0, 1.0);
+	vec4 s1 = uUVSrc.y == 2 ? (uWV * vec4(aPos.xyz, 1.0))
+	        : vec4(uUVSrc.y == 1 ? aUV1 : aUV0, 0.0, 1.0);
+	vUV0 = (uUVMat0 * s0).xy;
+	vUV1 = (uUVMat1 * s1).xy;
 }
 )";
 
@@ -151,13 +170,12 @@ uniform sampler2D uTex0;
 uniform sampler2D uTex1;
 uniform bool uTex0Bound;
 uniform bool uTex1Bound;
-uniform ivec3 uCStage0;   // x=op y=arg1 z=arg2
-uniform ivec3 uAStage0;
-uniform ivec3 uCStage1;
-uniform ivec3 uAStage1;
+uniform ivec4 uCStage0;   // x=op y=arg1 z=arg2 w=arg0 (3-аргументные ops)
+uniform ivec4 uAStage0;
+uniform ivec4 uCStage1;
+uniform ivec4 uAStage1;
 uniform int uAlphaFunc;   // 0=выкл, иначе D3DCMP 1..8
 uniform float uAlphaRef;
-uniform ivec2 uTCI;       // TEXCOORDINDEX стейджей 0/1: какой UV-набор сэмплит стейдж
 uniform vec4 uTFactor;    // D3DRS_TEXTUREFACTOR (аргумент D3DTA_TFACTOR)
 in vec4 vColor;
 in vec2 vUV0;
@@ -169,31 +187,45 @@ vec4 pick(int a, vec4 tex, vec4 cur, vec4 dif) {
 	if (a == 3) return uTFactor;
 	return cur;
 }
-vec4 stageOp(ivec3 cs, ivec3 as_, vec4 tex, vec4 cur, vec4 dif) {
+vec4 stageOp(ivec4 cs, ivec4 as_, vec4 tex, vec4 cur, vec4 dif) {
 	vec4 c1 = pick(cs.y, tex, cur, dif), c2 = pick(cs.z, tex, cur, dif);
 	vec4 a1 = pick(as_.y, tex, cur, dif), a2 = pick(as_.z, tex, cur, dif);
+	vec4 c0 = pick(cs.w, tex, cur, dif);
 	vec3 rgb = cs.x == 2 ? c1.rgb
 	         : cs.x == 3 ? c2.rgb
 	         : cs.x == 4 ? c1.rgb * c2.rgb
 	         : cs.x == 5 ? c1.rgb * c2.rgb * 2.0
 	         : cs.x == 6 ? c1.rgb * c2.rgb * 4.0
 	         : cs.x == 7 ? c1.rgb + c2.rgb
+	         : cs.x == 8 ? c1.rgb + c2.rgb - 0.5
+	         : cs.x == 9 ? (c1.rgb + c2.rgb - 0.5) * 2.0
+	         : cs.x == 10 ? c1.rgb - c2.rgb
+	         : cs.x == 11 ? c1.rgb + c2.rgb * (1.0 - c1.rgb)
+	         : cs.x == 12 ? mix(c2.rgb, c1.rgb, dif.a)
+	         : cs.x == 13 ? mix(c2.rgb, c1.rgb, tex.a)
+	         : cs.x == 14 ? mix(c2.rgb, c1.rgb, dif.a)
+	         : cs.x == 24 ? vec3(4.0 * dot(c1.rgb - 0.5, c2.rgb - 0.5))
+	         : cs.x == 25 ? c0.rgb + c1.rgb * c2.rgb
+	         : cs.x == 26 ? mix(c2.rgb, c1.rgb, c0.rgb)
 	         : cur.rgb;
 	float a = as_.x == 2 ? a1.a
 	        : as_.x == 3 ? a2.a
 	        : as_.x == 4 ? a1.a * a2.a
 	        : as_.x == 7 ? a1.a + a2.a
+	        : as_.x == 8 ? a1.a + a2.a - 0.5
+	        : as_.x == 10 ? a1.a - a2.a
+	        : as_.x == 13 ? mix(a2.a, a1.a, tex.a)
 	        : cur.a;
 	return vec4(rgb, a);
 }
 void main() {
 	vec4 cur = vColor;
 	if (uCStage0.x != 1) {
-		vec4 t0 = uTex0Bound ? texture(uTex0, uTCI.x == 1 ? vUV1 : vUV0) : vec4(1.0);
+		vec4 t0 = uTex0Bound ? texture(uTex0, vUV0) : vec4(1.0);
 		cur = stageOp(uCStage0, uAStage0, t0, cur, vColor);
 	}
 	if (uCStage1.x != 1) {
-		vec4 t1 = uTex1Bound ? texture(uTex1, uTCI.y == 0 ? vUV0 : vUV1) : vec4(1.0);
+		vec4 t1 = uTex1Bound ? texture(uTex1, vUV1) : vec4(1.0);
 		cur = stageOp(uCStage1, uAStage1, t1, cur, vColor);
 	}
 	if (uAlphaFunc != 0) {
@@ -275,8 +307,11 @@ bool GXDevice::gx_ensure_program()
 	m_locNumLights  = glGetUniformLocation(m_prog, "uNumLights");
 	m_locLightDir   = glGetUniformLocation(m_prog, "uLightDir");
 	m_locLightCol   = glGetUniformLocation(m_prog, "uLightCol");
-	m_locTCI        = glGetUniformLocation(m_prog, "uTCI");
 	m_locTFactor    = glGetUniformLocation(m_prog, "uTFactor");
+	m_locWV         = glGetUniformLocation(m_prog, "uWV");
+	m_locUVSrc      = glGetUniformLocation(m_prog, "uUVSrc");
+	m_locUVMat[0]   = glGetUniformLocation(m_prog, "uUVMat0");
+	m_locUVMat[1]   = glGetUniformLocation(m_prog, "uUVMat1");
 	glUseProgram(m_prog);
 	glUniform1i(m_locTex0, 0);
 	glUniform1i(m_locTex1, 1);
@@ -301,12 +336,36 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 	glUniform1i(m_locRhw, L.rhw ? 1 : 0);
 	glUniform2f(m_locScreen, (float)m_rtWidth, (float)m_rtHeight);
 	glUniform1f(m_locFlipY, m_curFbo ? -1.0f : 1.0f);
+	static const float kIdentity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 	if (!L.rhw) {
 		float wv[16], mvp[16];
 		gx_mat_mul(&m_world._11, &m_view._11, wv);
 		gx_mat_mul(wv, &m_proj._11, mvp);
 		glUniformMatrix4fv(m_locMVP, 1, GL_FALSE, mvp);
+		glUniformMatrix4fv(m_locWV, 1, GL_FALSE, wv);   // texgen camera-space
+	} else {
+		glUniformMatrix4fv(m_locWV, 1, GL_FALSE, kIdentity);
 	}
+
+	// Источник UV и текстурная матрица per-stage: набор 0/1, texgen
+	// CAMERASPACEPOSITION (шрауд/облака террейна); TTF=DISABLE → identity.
+	int uvSrc[2];
+	for (int st = 0; st < 2; ++st) {
+		const DWORD tci = m_tss[st][D3DTSS_TEXCOORDINDEX];
+		const DWORD tciFlags = tci & 0xFFFF0000u;
+		if (tciFlags == D3DTSS_TCI_CAMERASPACEPOSITION) {
+			uvSrc[st] = 2;
+		} else {
+			if (tciFlags) {
+				static bool warned = false;
+				if (!warned) { GXWARN("texgen TCI 0x%lx не поддержан", (unsigned long)tciFlags); warned = true; }
+			}
+			uvSrc[st] = (int)(tci & 0xFFFF) ? 1 : 0;
+		}
+		const bool useMat = m_tss[st][D3DTSS_TEXTURETRANSFORMFLAGS] != 0;
+		glUniformMatrix4fv(m_locUVMat[st], 1, GL_FALSE, useMat ? &m_texMat[st]._11 : kIdentity);
+	}
+	glUniform2i(m_locUVSrc, uvSrc[0], uvSrc[1]);
 
 	glBindBuffer(GL_ARRAY_BUFFER, vbo);
 	glVertexAttribPointer(0, L.rhw ? 4 : 3, GL_FLOAT, GL_FALSE, (GLsizei)effStride, vertexBase + L.posOffset);
@@ -380,17 +439,22 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 		glDisableVertexAttribArray(4);
 	}
 
-	// Текстуры обоих стейджей + сэмплер-стейты из TSS (адресация/фильтры)
+	// Текстуры обоих стейджей + сэмплер-стейты из TSS (адресация/фильтры/мипы);
+	// применение — через кэш в GXTexture (не дёргаем GL без изменений).
 	static const GLint addrMap[5] = {GL_REPEAT, GL_REPEAT, GL_MIRRORED_REPEAT, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE};
 	for (int st = 0; st < 2; ++st) {
 		glActiveTexture(GL_TEXTURE0 + st);
 		if (m_tex[st]) {
 			m_tex[st]->gx_bind();
 			const DWORD au = m_tss[st][D3DTSS_ADDRESSU], av = m_tss[st][D3DTSS_ADDRESSV];
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, addrMap[au < 5 ? au : 0]);
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, addrMap[av < 5 ? av : 0]);
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
-			                m_tss[st][D3DTSS_MAGFILTER] == D3DTEXF_POINT ? GL_NEAREST : GL_LINEAR);
+			GLint minF = GL_LINEAR;
+			if (m_tex[st]->gx_top_level() > 0) {
+				const DWORD mip = m_tss[st][D3DTSS_MIPFILTER];
+				if (mip == D3DTEXF_POINT)       minF = GL_LINEAR_MIPMAP_NEAREST;
+				else if (mip == D3DTEXF_LINEAR) minF = GL_LINEAR_MIPMAP_LINEAR;
+			}
+			m_tex[st]->gx_sampler(addrMap[au < 5 ? au : 0], addrMap[av < 5 ? av : 0], minF,
+			                      m_tss[st][D3DTSS_MAGFILTER] == D3DTEXF_POINT ? GL_NEAREST : GL_LINEAR);
 		} else {
 			glBindTexture(GL_TEXTURE_2D, 0);
 		}
@@ -399,23 +463,34 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 	glUniform1i(m_locTex0Bound, m_tex[0] ? 1 : 0);
 	glUniform1i(m_locTex1Bound, m_tex[1] ? 1 : 0);
 
-	// Комбайнер стейджей + альфа-тест
+	// Комбайнер/альфа-тест/TCI/TFACTOR — юниформы только при изменении (кэш).
+	GXUniformKey key;
 	for (int st = 0; st < 2; ++st) {
-		glUniform3i(m_locCStage[st], (GLint)m_tss[st][D3DTSS_COLOROP],
-		            (GLint)(m_tss[st][D3DTSS_COLORARG1] & 0xF), (GLint)(m_tss[st][D3DTSS_COLORARG2] & 0xF));
-		glUniform3i(m_locAStage[st], (GLint)m_tss[st][D3DTSS_ALPHAOP],
-		            (GLint)(m_tss[st][D3DTSS_ALPHAARG1] & 0xF), (GLint)(m_tss[st][D3DTSS_ALPHAARG2] & 0xF));
+		key.c[st][0] = m_tss[st][D3DTSS_COLOROP];
+		key.c[st][1] = m_tss[st][D3DTSS_COLORARG1] & 0xF;
+		key.c[st][2] = m_tss[st][D3DTSS_COLORARG2] & 0xF;
+		key.c[st][3] = m_tss[st][D3DTSS_COLORARG0] & 0xF;
+		key.a[st][0] = m_tss[st][D3DTSS_ALPHAOP];
+		key.a[st][1] = m_tss[st][D3DTSS_ALPHAARG1] & 0xF;
+		key.a[st][2] = m_tss[st][D3DTSS_ALPHAARG2] & 0xF;
+		key.a[st][3] = m_tss[st][D3DTSS_ALPHAARG0] & 0xF;
 	}
-	glUniform1i(m_locAlphaFunc, m_rs[D3DRS_ALPHATESTENABLE] ? (GLint)m_rs[D3DRS_ALPHAFUNC] : 0);
-	glUniform1f(m_locAlphaRef, (float)(m_rs[D3DRS_ALPHAREF] & 0xFF) / 255.0f);
-	// TEXCOORDINDEX: террейн кладёт текстуру на stage1, а UV — в набор 0. TCI-флаги
-	// (camera-space texgen, старшие биты) не поддержаны — маскируем индекс.
-	glUniform2i(m_locTCI, (GLint)(m_tss[0][D3DTSS_TEXCOORDINDEX] & 0xFFFF),
-	            (GLint)(m_tss[1][D3DTSS_TEXCOORDINDEX] & 0xFFFF));
-	const DWORD tf = m_rs[D3DRS_TEXTUREFACTOR];
-	glUniform4f(m_locTFactor,
-	            ((tf >> 16) & 0xFF) / 255.0f, ((tf >> 8) & 0xFF) / 255.0f,
-	            (tf & 0xFF) / 255.0f, ((tf >> 24) & 0xFF) / 255.0f);
+	key.tf = m_rs[D3DRS_TEXTUREFACTOR];
+	key.afunc = m_rs[D3DRS_ALPHATESTENABLE] ? m_rs[D3DRS_ALPHAFUNC] : 0;
+	key.aref = m_rs[D3DRS_ALPHAREF] & 0xFF;
+	if (!g_uniformCacheValid || memcmp(&key, &g_lastUniforms, sizeof(key)) != 0) {
+		g_lastUniforms = key;
+		g_uniformCacheValid = true;
+		for (int st = 0; st < 2; ++st) {
+			glUniform4i(m_locCStage[st], (GLint)key.c[st][0], (GLint)key.c[st][1], (GLint)key.c[st][2], (GLint)key.c[st][3]);
+			glUniform4i(m_locAStage[st], (GLint)key.a[st][0], (GLint)key.a[st][1], (GLint)key.a[st][2], (GLint)key.a[st][3]);
+		}
+		glUniform1i(m_locAlphaFunc, (GLint)key.afunc);
+		glUniform1f(m_locAlphaRef, (float)key.aref / 255.0f);
+		glUniform4f(m_locTFactor,
+		            ((key.tf >> 16) & 0xFF) / 255.0f, ((key.tf >> 8) & 0xFF) / 255.0f,
+		            (key.tf & 0xFF) / 255.0f, ((key.tf >> 24) & 0xFF) / 255.0f);
+	}
 	return true;
 }
 
@@ -430,7 +505,9 @@ HRESULT GXDevice::SetTransform(D3DTRANSFORMSTATETYPE state, const D3DMATRIX *m)
 	case D3DTS_WORLD:      m_world = *m; break;
 	case D3DTS_VIEW:       m_view = *m; break;
 	case D3DTS_PROJECTION: m_proj = *m; break;
-	default: break;   // текстурные трансформы — G3
+	case D3DTS_TEXTURE0:   m_texMat[0] = *m; break;
+	case D3DTS_TEXTURE1:   m_texMat[1] = *m; break;
+	default: break;
 	}
 	return D3D_OK;
 }
@@ -683,8 +760,8 @@ void GXDevice::gx_draw_fps_overlay()
 	glUniform1f(m_locFlipY, 1.0f);
 	glUniform1i(m_locLighting, 0);
 	glUniform1i(m_locAlphaFunc, 0);
-	glUniform3i(m_locCStage[0], 1, 2, 1);   // DISABLE: fragColor = vColor
-	glUniform3i(m_locCStage[1], 1, 2, 1);
+	glUniform4i(m_locCStage[0], 1, 2, 1, 1);   // DISABLE: fragColor = vColor
+	glUniform4i(m_locCStage[1], 1, 2, 1, 1);
 	glBindBuffer(GL_ARRAY_BUFFER, m_scratchVBO);
 	glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * sizeof(float)), verts, GL_STREAM_DRAW);
 	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, nullptr);
@@ -697,6 +774,7 @@ void GXDevice::gx_draw_fps_overlay()
 	glDrawArrays(GL_TRIANGLES, 0, nv / 2);
 
 	// --- восстановить состояния по последним значениям движка ---
+	g_uniformCacheValid = false;   // оверлей писал юниформы напрямую
 	SetRenderState(D3DRS_ZENABLE, m_rs[D3DRS_ZENABLE]);
 	SetRenderState(D3DRS_ZWRITEENABLE, m_rs[D3DRS_ZWRITEENABLE]);
 	SetRenderState(D3DRS_ALPHABLENDENABLE, m_rs[D3DRS_ALPHABLENDENABLE]);

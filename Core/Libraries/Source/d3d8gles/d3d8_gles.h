@@ -85,7 +85,10 @@ public:
 	HRESULT STDMETHODCALLTYPE AddDirtyRect(const RECT *) override { return D3D_OK; }
 
 	void gx_upload_level(UINT level);   // конверсия m_bits уровня → glTexImage2D
-	void gx_bind();                     // флаш dirtyMask + glBindTexture
+	void gx_bind();                     // флаш dirtyMask + glBindTexture + MAX_LEVEL по загруженным мипам
+	// Применяет сэмплер-стейты только при изменении (текстура должна быть привязана).
+	void gx_sampler(GLint wrapS, GLint wrapT, GLint minF, GLint magF);
+	int gx_top_level() const { return m_appliedMaxLevel; }   // доступная вершина мип-цепочки
 	GLuint gx_gl() const { return m_gl; }
 	GLuint gx_ensure_rt();              // FBO с этой текстурой как color attachment (render-to-texture)
 
@@ -96,6 +99,9 @@ private:
 	GLuint m_fbo = 0;           // render-to-texture (Pillarbox и др.)
 	GLuint m_depthRbo = 0;
 	uint32_t m_dirtyMask = 0;   // уровни, не выгруженные из-за чужого потока (флаш на bind в G2)
+	uint32_t m_uploadedMask = 0;   // какие уровни реально доехали до GL
+	GLint m_appliedMaxLevel = 0;
+	GLint m_wrapS = 0, m_wrapT = 0, m_minF = 0, m_magF = 0;   // кэш сэмплера
 };
 
 /*****************************************************************************
@@ -292,8 +298,19 @@ public:
 	HRESULT STDMETHODCALLTYPE GetTexture(DWORD, IDirect3DBaseTexture8 **t) override { if (t) *t = nullptr; GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE GetTextureStageState(DWORD, D3DTEXTURESTAGESTATETYPE, DWORD *v) override { if (v) *v = 0; GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE SetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE type, DWORD value) override {
-		if (stage < 2 && (UINT)type < 33)
+		if (stage < 2 && (UINT)type < 33) {
 			m_tss[stage][type] = value;
+			// разовый лог каждой НОВОЙ операции комбайнера — карта реально используемых ops
+			if ((type == D3DTSS_COLOROP || type == D3DTSS_ALPHAOP) && value < 32) {
+				static uint32_t seenOps = 0;
+				if (!(seenOps & (1u << value))) {
+					seenOps |= (1u << value);
+					GXLOG("TSS op first use: %s=%lu (stage %lu)",
+					      type == D3DTSS_COLOROP ? "COLOROP" : "ALPHAOP",
+					      (unsigned long)value, (unsigned long)stage);
+				}
+			}
+		}
 		return D3D_OK;
 	}
 	HRESULT STDMETHODCALLTYPE ValidateDevice(DWORD *passes) override { if (passes) *passes = 1; GX_STUB(D3D_OK); }
@@ -338,6 +355,7 @@ private:
 
 	// --- состояние конвейера (G2) ---
 	D3DMATRIX m_world, m_view, m_proj;
+	D3DMATRIX m_texMat[2];   // текстурные матрицы (texgen шрауда/облаков)
 	DWORD m_fvf = 0;
 	GXVertexBuffer *m_vb = nullptr; UINT m_vbStride = 0;
 	GXIndexBuffer *m_ib = nullptr;  UINT m_ibBase = 0;
@@ -358,7 +376,8 @@ private:
 	GLint m_locAlphaFunc = -1, m_locAlphaRef = -1;
 	GLint m_locWorld = -1, m_locLighting = -1, m_locBaseCol = -1, m_locMatDiffuse = -1;
 	GLint m_locUseVtxDif = -1, m_locNumLights = -1, m_locLightDir = -1, m_locLightCol = -1;
-	GLint m_locTCI = -1, m_locTFactor = -1;
+	GLint m_locTFactor = -1;
+	GLint m_locWV = -1, m_locUVSrc = -1, m_locUVMat[2] = {-1, -1};
 	// --- FPS-оверлей (Present) ---
 	void gx_draw_fps_overlay();
 	double m_fpsWindowStart = 0.0;

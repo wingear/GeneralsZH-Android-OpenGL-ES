@@ -183,6 +183,8 @@ void GXTexture::gx_upload_level(UINT level)
 	             0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
 	glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
 	m_dirtyMask &= ~(1u << level);
+	if (level < 32)
+		m_uploadedMask |= (1u << level);
 	GX_GLCHECK();
 }
 
@@ -252,17 +254,21 @@ void GXTexture::gx_bind()
 			if (mask & (1u << i))
 				gx_upload_level(i);
 	}
-	// Диагностика G2 (первые 40 текстур): есть ли в текстуре ненулевые данные.
-	static int diagLeft = 40;
-	if (diagLeft > 0 && !m_levels.empty()) {
-		--diagLeft;
-		const GXSurface *s = m_levels[0];
-		unsigned sum = 0;
-		const size_t n = s->m_bits.size() < 4096 ? s->m_bits.size() : 4096;
-		for (size_t i = 0; i < n; ++i) sum += s->m_bits[i];
-		GXLOG("texdiag %ux%u fmt=%d gl=%u bits=%zu sum=%u",
-		      s->m_desc.Width, s->m_desc.Height, (int)s->m_desc.Format,
-		      m_gl, s->m_bits.size(), sum);
-	}
 	glBindTexture(GL_TEXTURE_2D, m_gl);
+	// Мип-цепочка: сколько уровней непрерывно загружено с нулевого.
+	GLint top = 0;
+	while ((size_t)(top + 1) < m_levels.size() && ((m_uploadedMask >> (top + 1)) & 1u))
+		++top;
+	if (top != m_appliedMaxLevel && m_gl) {
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, top);
+		m_appliedMaxLevel = top;
+	}
+}
+
+void GXTexture::gx_sampler(GLint wrapS, GLint wrapT, GLint minF, GLint magF)
+{
+	if (m_wrapS != wrapS) { glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrapS); m_wrapS = wrapS; }
+	if (m_wrapT != wrapT) { glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapT); m_wrapT = wrapT; }
+	if (m_minF != minF)   { glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minF); m_minF = minF; }
+	if (m_magF != magF)   { glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, magF); m_magF = magF; }
 }

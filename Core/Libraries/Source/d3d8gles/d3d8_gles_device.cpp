@@ -1,5 +1,7 @@
 #include "d3d8_gles.h"
 #include "gx_format.h"
+#include <algorithm>
+#include <ctime>
 
 // Кадровые методы GXDevice. Тела G0.4 (контекст уже создан в CreateDevice);
 // в каркасе G0.3 недостижимы — CreateDevice ещё возвращает NOTAVAILABLE.
@@ -19,6 +21,10 @@ GXDevice::GXDevice(SDL_Window *win, SDL_GLContext ctx, const D3DPRESENT_PARAMETE
 	memset(&m_world, 0, sizeof(m_world)); m_world._11 = m_world._22 = m_world._33 = m_world._44 = 1.0f;
 	m_view = m_world;
 	m_proj = m_world;
+	m_texMat[0] = m_world;
+	m_texMat[1] = m_world;
+	m_rs[D3DRS_ZENABLE] = 1;
+	m_rs[D3DRS_ZWRITEENABLE] = 1;
 	// Дефолты renderstates, которые читаются комбинированно (стенсил/маски)
 	m_rs[D3DRS_STENCILFUNC] = D3DCMP_ALWAYS;
 	m_rs[D3DRS_STENCILMASK] = 0xFFFFFFFFu;
@@ -53,14 +59,21 @@ HRESULT GXDevice::Clear(DWORD count, const D3DRECT *, DWORD flags,
 {
 	GLbitfield mask = 0;
 	if (flags & D3DCLEAR_TARGET) {
-		// G0-верификация: форсим magenta, чтобы отличить наш кадр от чего угодно.
-		glClearColor(1.0f, 0.0f, 1.0f, 1.0f);
-		(void)color;  // G1: раскодировать D3DCOLOR (ARGB) в нормированные компоненты
+		glClearColor(((color >> 16) & 0xFF) / 255.0f, ((color >> 8) & 0xFF) / 255.0f,
+		             (color & 0xFF) / 255.0f, ((color >> 24) & 0xFF) / 255.0f);
 		mask |= GL_COLOR_BUFFER_BIT;
 	}
 	if (flags & D3DCLEAR_ZBUFFER) { glClearDepthf(z); mask |= GL_DEPTH_BUFFER_BIT; }
 	if (flags & D3DCLEAR_STENCIL) { glClearStencil((GLint)stencil); mask |= GL_STENCIL_BUFFER_BIT; }
+	// D3D8 Clear игнорирует write-маски renderstates, GL glClear их уважает —
+	// принудительно открываем на время очистки и восстанавливаем из m_rs.
+	if (flags & D3DCLEAR_TARGET)  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	if (flags & D3DCLEAR_ZBUFFER) glDepthMask(GL_TRUE);
+	if (flags & D3DCLEAR_STENCIL) glStencilMask(0xFFFFFFFFu);
 	glClear(mask);
+	if (flags & D3DCLEAR_TARGET)  SetRenderState(D3DRS_COLORWRITEENABLE, m_rs[D3DRS_COLORWRITEENABLE]);
+	if (flags & D3DCLEAR_ZBUFFER) glDepthMask(m_rs[D3DRS_ZWRITEENABLE] ? GL_TRUE : GL_FALSE);
+	if (flags & D3DCLEAR_STENCIL) glStencilMask(m_rs[D3DRS_STENCILWRITEMASK]);
 	return D3D_OK;
 }
 
@@ -69,10 +82,31 @@ extern int g_gxDrawCalls, g_gxTexturedDraws;   // статистика кадр�
 HRESULT GXDevice::Present(const RECT *, const RECT *, HWND, const RGNDATA *)
 {
 	static int frames = 0;
+	static double lastT = 0.0;
+	static float ft[300];
+	static int ftN = 0;
+
 	gx_draw_fps_overlay();
 	SDL_GL_SwapWindow(m_win);
-	if (++frames == 1 || frames % 300 == 0)
-		GXLOG("Present frame=%d draws=%d textured=%d", frames, g_gxDrawCalls, g_gxTexturedDraws);
+
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	const double now = (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+	if (lastT != 0.0 && ftN < 300)
+		ft[ftN++] = (float)((now - lastT) * 1000.0);
+	lastT = now;
+
+	if (++frames == 1 || frames % 300 == 0) {
+		float p50 = 0.0f, p95 = 0.0f;
+		if (ftN > 10) {
+			std::sort(ft, ft + ftN);
+			p50 = ft[ftN / 2];
+			p95 = ft[(int)(ftN * 0.95f)];
+		}
+		GXLOG("Present frame=%d draws=%d textured=%d ft p50=%.1fms p95=%.1fms",
+		      frames, g_gxDrawCalls, g_gxTexturedDraws, p50, p95);
+		ftN = 0;
+	}
 	g_gxDrawCalls = 0;
 	g_gxTexturedDraws = 0;
 	return D3D_OK;
