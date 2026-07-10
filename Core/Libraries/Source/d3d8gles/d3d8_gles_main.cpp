@@ -67,13 +67,29 @@ HRESULT GXDirect3D8::GetDeviceCaps(UINT, D3DDEVTYPE, D3DCAPS8 *caps)
 HRESULT GXDirect3D8::CreateDevice(UINT, D3DDEVTYPE, HWND hwnd, DWORD,
                                   D3DPRESENT_PARAMETERS *pp, IDirect3DDevice8 **outDev)
 {
-	// G0.4: контекст через SDL3 + GXDevice. Пока каркас — честный отказ.
-	GXLOG("CreateDevice hwnd=%p bb=%ux%u fmt=%d (skeleton — G0.4 implements)", (void *)hwnd,
+	GXLOG("CreateDevice hwnd=%p bb=%ux%u fmt=%d", (void *)hwnd,
 	      pp ? pp->BackBufferWidth : 0, pp ? pp->BackBufferHeight : 0,
 	      pp ? (int)pp->BackBufferFormat : -1);
 	if (!outDev) return D3DERR_INVALIDCALL;
 	*outDev = nullptr;
-	return D3DERR_NOTAVAILABLE;
+
+	// HWND == SDL_Window* (движок передаёт ApplicationHWnd = TheSDL3Window).
+	SDL_Window *win = (SDL_Window *)hwnd;
+	GXLOG("hwnd as SDL_Window: id=%u", (unsigned)SDL_GetWindowID(win));
+	SDL_GLContext ctx = SDL_GL_CreateContext(win);
+	if (!ctx) {
+		GXWARN("SDL_GL_CreateContext failed: %s", SDL_GetError());
+		return D3DERR_NOTAVAILABLE;
+	}
+	SDL_GL_MakeCurrent(win, ctx);
+	SDL_GL_SetSwapInterval(1);
+	GXLOG("GL_VERSION  = %s", (const char *)glGetString(GL_VERSION));
+	GXLOG("GL_RENDERER = %s", (const char *)glGetString(GL_RENDERER));
+
+	GXDevice *dev = new GXDevice(win, ctx, pp);
+	*outDev = dev;
+	GXLOG("CreateDevice OK");
+	return D3D_OK;
 }
 
 extern "C" __attribute__((visibility("default")))
