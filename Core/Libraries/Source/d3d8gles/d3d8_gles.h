@@ -52,10 +52,14 @@ private:
 };
 
 /*****************************************************************************
- * GXTexture — заглушка до G1.
+ * GXTexture — системная память по мип-уровням (GXSurface на уровень).
+ * GL-выгрузка — G1; этого достаточно, чтобы движок дожил до Present.
  */
 class GXTexture final : public IDirect3DTexture8 {
 public:
+	GXTexture(UINT width, UINT height, UINT levels, D3DFORMAT format);
+	~GXTexture();
+
 	GX_IUNKNOWN_IMPL
 	// IDirect3DResource8
 	HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice8 **dev) override { if (dev) *dev = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
@@ -67,18 +71,19 @@ public:
 	void    STDMETHODCALLTYPE PreLoad() override { GX_STUB_VOID(); }
 	D3DRESOURCETYPE STDMETHODCALLTYPE GetType() override { return D3DRTYPE_TEXTURE; }
 	// IDirect3DBaseTexture8
-	DWORD STDMETHODCALLTYPE SetLOD(DWORD) override { GX_STUB(0); }
-	DWORD STDMETHODCALLTYPE GetLOD() override { GX_STUB(0); }
-	DWORD STDMETHODCALLTYPE GetLevelCount() override { GX_STUB(1); }
+	DWORD STDMETHODCALLTYPE SetLOD(DWORD) override { return 0; }
+	DWORD STDMETHODCALLTYPE GetLOD() override { return 0; }
+	DWORD STDMETHODCALLTYPE GetLevelCount() override { return (DWORD)m_levels.size(); }
 	// IDirect3DTexture8
-	HRESULT STDMETHODCALLTYPE GetLevelDesc(UINT, D3DSURFACE_DESC *desc) override { if (desc) memset(desc, 0, sizeof(*desc)); GX_STUB(D3DERR_INVALIDCALL); }
-	HRESULT STDMETHODCALLTYPE GetSurfaceLevel(UINT, IDirect3DSurface8 **surf) override { if (surf) *surf = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
-	HRESULT STDMETHODCALLTYPE LockRect(UINT, D3DLOCKED_RECT *lr, const RECT *, DWORD) override { if (lr) { lr->Pitch = 0; lr->pBits = nullptr; } GX_STUB(D3DERR_INVALIDCALL); }
-	HRESULT STDMETHODCALLTYPE UnlockRect(UINT) override { GX_STUB(D3D_OK); }
-	HRESULT STDMETHODCALLTYPE AddDirtyRect(const RECT *) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetLevelDesc(UINT level, D3DSURFACE_DESC *desc) override;
+	HRESULT STDMETHODCALLTYPE GetSurfaceLevel(UINT level, IDirect3DSurface8 **surf) override;
+	HRESULT STDMETHODCALLTYPE LockRect(UINT level, D3DLOCKED_RECT *lr, const RECT *rect, DWORD flags) override;
+	HRESULT STDMETHODCALLTYPE UnlockRect(UINT level) override;
+	HRESULT STDMETHODCALLTYPE AddDirtyRect(const RECT *) override { return D3D_OK; }
 
 private:
 	std::atomic<LONG> m_ref{1};
+	std::vector<GXSurface *> m_levels;
 };
 
 /*****************************************************************************
@@ -86,6 +91,9 @@ private:
  */
 class GXVertexBuffer final : public IDirect3DVertexBuffer8 {
 public:
+	GXVertexBuffer(UINT length, DWORD usage, DWORD fvf, D3DPOOL pool)
+		: m_data(length), m_usage(usage), m_fvf(fvf), m_pool(pool) {}
+
 	GX_IUNKNOWN_IMPL
 	HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice8 **dev) override { if (dev) *dev = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
 	HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, const void *, DWORD, DWORD) override { GX_STUB(D3D_OK); }
@@ -95,18 +103,31 @@ public:
 	DWORD   STDMETHODCALLTYPE GetPriority() override { GX_STUB(0); }
 	void    STDMETHODCALLTYPE PreLoad() override { GX_STUB_VOID(); }
 	D3DRESOURCETYPE STDMETHODCALLTYPE GetType() override { return D3DRTYPE_VERTEXBUFFER; }
-	HRESULT STDMETHODCALLTYPE Lock(UINT, UINT, BYTE **data, DWORD) override { if (data) *data = nullptr; GX_STUB(D3DERR_INVALIDCALL); }
-	HRESULT STDMETHODCALLTYPE Unlock() override { GX_STUB(D3D_OK); }
-	HRESULT STDMETHODCALLTYPE GetDesc(D3DVERTEXBUFFER_DESC *desc) override { if (desc) memset(desc, 0, sizeof(*desc)); GX_STUB(D3DERR_INVALIDCALL); }
+	HRESULT STDMETHODCALLTYPE Lock(UINT offset, UINT, BYTE **data, DWORD) override {
+		if (!data || offset >= m_data.size()) return D3DERR_INVALIDCALL;
+		*data = m_data.data() + offset;
+		return D3D_OK;
+	}
+	HRESULT STDMETHODCALLTYPE Unlock() override { return D3D_OK; }   // G1: выгрузка в GL-буфер
+	HRESULT STDMETHODCALLTYPE GetDesc(D3DVERTEXBUFFER_DESC *desc) override {
+		if (!desc) return D3DERR_INVALIDCALL;
+		desc->Format = D3DFMT_VERTEXDATA; desc->Type = D3DRTYPE_VERTEXBUFFER;
+		desc->Usage = m_usage; desc->Pool = m_pool; desc->Size = (UINT)m_data.size(); desc->FVF = m_fvf;
+		return D3D_OK;
+	}
 
-	std::vector<uint8_t> m_data;   // системная память под Lock (G1)
+	std::vector<uint8_t> m_data;   // системная память под Lock
 
 private:
 	std::atomic<LONG> m_ref{1};
+	DWORD m_usage; DWORD m_fvf; D3DPOOL m_pool;
 };
 
 class GXIndexBuffer final : public IDirect3DIndexBuffer8 {
 public:
+	GXIndexBuffer(UINT length, DWORD usage, D3DFORMAT format, D3DPOOL pool)
+		: m_data(length), m_usage(usage), m_format(format), m_pool(pool) {}
+
 	GX_IUNKNOWN_IMPL
 	HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice8 **dev) override { if (dev) *dev = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
 	HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, const void *, DWORD, DWORD) override { GX_STUB(D3D_OK); }
@@ -116,14 +137,24 @@ public:
 	DWORD   STDMETHODCALLTYPE GetPriority() override { GX_STUB(0); }
 	void    STDMETHODCALLTYPE PreLoad() override { GX_STUB_VOID(); }
 	D3DRESOURCETYPE STDMETHODCALLTYPE GetType() override { return D3DRTYPE_INDEXBUFFER; }
-	HRESULT STDMETHODCALLTYPE Lock(UINT, UINT, BYTE **data, DWORD) override { if (data) *data = nullptr; GX_STUB(D3DERR_INVALIDCALL); }
-	HRESULT STDMETHODCALLTYPE Unlock() override { GX_STUB(D3D_OK); }
-	HRESULT STDMETHODCALLTYPE GetDesc(D3DINDEXBUFFER_DESC *desc) override { if (desc) memset(desc, 0, sizeof(*desc)); GX_STUB(D3DERR_INVALIDCALL); }
+	HRESULT STDMETHODCALLTYPE Lock(UINT offset, UINT, BYTE **data, DWORD) override {
+		if (!data || offset >= m_data.size()) return D3DERR_INVALIDCALL;
+		*data = m_data.data() + offset;
+		return D3D_OK;
+	}
+	HRESULT STDMETHODCALLTYPE Unlock() override { return D3D_OK; }   // G1: выгрузка в GL-буфер
+	HRESULT STDMETHODCALLTYPE GetDesc(D3DINDEXBUFFER_DESC *desc) override {
+		if (!desc) return D3DERR_INVALIDCALL;
+		desc->Format = m_format; desc->Type = D3DRTYPE_INDEXBUFFER;
+		desc->Usage = m_usage; desc->Pool = m_pool; desc->Size = (UINT)m_data.size();
+		return D3D_OK;
+	}
 
-	std::vector<uint8_t> m_data;   // системная память под Lock (G1)
+	std::vector<uint8_t> m_data;   // системная память под Lock
 
 private:
 	std::atomic<LONG> m_ref{1};
+	DWORD m_usage; D3DFORMAT m_format; D3DPOOL m_pool;
 };
 
 /*****************************************************************************
@@ -161,14 +192,16 @@ public:
 	HRESULT STDMETHODCALLTYPE GetRasterStatus(D3DRASTER_STATUS *rs) override { if (rs) memset(rs, 0, sizeof(*rs)); GX_STUB(D3D_OK); }
 	void    STDMETHODCALLTYPE SetGammaRamp(DWORD, const D3DGAMMARAMP *) override { GX_STUB_VOID(); }
 	void    STDMETHODCALLTYPE GetGammaRamp(D3DGAMMARAMP *ramp) override { if (ramp) memset(ramp, 0, sizeof(*ramp)); GX_STUB_VOID(); }
-	HRESULT STDMETHODCALLTYPE CreateTexture(UINT, UINT, UINT, DWORD, D3DFORMAT, D3DPOOL, IDirect3DTexture8 **out) override { if (out) *out = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
+	// Ресурсы в системной памяти (GL-выгрузка — G1): движок в Do_Onetime_Device_Dependent_Inits
+	// сразу создаёт текстуры/буферы и разыменовывает без проверок — nullptr = SEGV.
+	HRESULT STDMETHODCALLTYPE CreateTexture(UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, IDirect3DTexture8 **out) override;
+	HRESULT STDMETHODCALLTYPE CreateVertexBuffer(UINT length, DWORD usage, DWORD fvf, D3DPOOL pool, IDirect3DVertexBuffer8 **out) override;
+	HRESULT STDMETHODCALLTYPE CreateIndexBuffer(UINT length, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, IDirect3DIndexBuffer8 **out) override;
+	HRESULT STDMETHODCALLTYPE CreateRenderTarget(UINT w, UINT h, D3DFORMAT fmt, D3DMULTISAMPLE_TYPE, WINBOOL, IDirect3DSurface8 **out) override;
+	HRESULT STDMETHODCALLTYPE CreateDepthStencilSurface(UINT w, UINT h, D3DFORMAT fmt, D3DMULTISAMPLE_TYPE, IDirect3DSurface8 **out) override;
+	HRESULT STDMETHODCALLTYPE CreateImageSurface(UINT w, UINT h, D3DFORMAT fmt, IDirect3DSurface8 **out) override;
 	HRESULT STDMETHODCALLTYPE CreateVolumeTexture(UINT, UINT, UINT, UINT, DWORD, D3DFORMAT, D3DPOOL, IDirect3DVolumeTexture8 **out) override { if (out) *out = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
 	HRESULT STDMETHODCALLTYPE CreateCubeTexture(UINT, UINT, DWORD, D3DFORMAT, D3DPOOL, IDirect3DCubeTexture8 **out) override { if (out) *out = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
-	HRESULT STDMETHODCALLTYPE CreateVertexBuffer(UINT, DWORD, DWORD, D3DPOOL, IDirect3DVertexBuffer8 **out) override { if (out) *out = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
-	HRESULT STDMETHODCALLTYPE CreateIndexBuffer(UINT, DWORD, D3DFORMAT, D3DPOOL, IDirect3DIndexBuffer8 **out) override { if (out) *out = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
-	HRESULT STDMETHODCALLTYPE CreateRenderTarget(UINT, UINT, D3DFORMAT, D3DMULTISAMPLE_TYPE, WINBOOL, IDirect3DSurface8 **out) override { if (out) *out = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
-	HRESULT STDMETHODCALLTYPE CreateDepthStencilSurface(UINT, UINT, D3DFORMAT, D3DMULTISAMPLE_TYPE, IDirect3DSurface8 **out) override { if (out) *out = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
-	HRESULT STDMETHODCALLTYPE CreateImageSurface(UINT, UINT, D3DFORMAT, IDirect3DSurface8 **out) override { if (out) *out = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
 	HRESULT STDMETHODCALLTYPE CopyRects(IDirect3DSurface8 *, const RECT *, UINT, IDirect3DSurface8 *, const POINT *) override { GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE UpdateTexture(IDirect3DBaseTexture8 *, IDirect3DBaseTexture8 *) override { GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE GetFrontBuffer(IDirect3DSurface8 *) override { GX_STUB(D3DERR_NOTAVAILABLE); }

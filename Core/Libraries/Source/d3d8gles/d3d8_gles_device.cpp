@@ -82,3 +82,49 @@ HRESULT GXDevice::GetDeviceCaps(D3DCAPS8 *caps)
 	gx_fill_caps(caps);
 	return D3D_OK;
 }
+
+/*****************************************************************************
+ * Создание ресурсов — системная память (GL-выгрузка в G1).
+ */
+
+HRESULT GXDevice::CreateTexture(UINT w, UINT h, UINT levels, DWORD, D3DFORMAT fmt, D3DPOOL, IDirect3DTexture8 **out)
+{
+	if (!out) return D3DERR_INVALIDCALL;
+	*out = new GXTexture(w, h, levels, fmt);
+	return D3D_OK;
+}
+
+HRESULT GXDevice::CreateVertexBuffer(UINT length, DWORD usage, DWORD fvf, D3DPOOL pool, IDirect3DVertexBuffer8 **out)
+{
+	if (!out) return D3DERR_INVALIDCALL;
+	*out = new GXVertexBuffer(length, usage, fvf, pool);
+	return D3D_OK;
+}
+
+HRESULT GXDevice::CreateIndexBuffer(UINT length, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, IDirect3DIndexBuffer8 **out)
+{
+	if (!out) return D3DERR_INVALIDCALL;
+	*out = new GXIndexBuffer(length, usage, fmt, pool);
+	return D3D_OK;
+}
+
+HRESULT GXDevice::CreateRenderTarget(UINT w, UINT h, D3DFORMAT fmt, D3DMULTISAMPLE_TYPE, WINBOOL, IDirect3DSurface8 **out)
+{
+	if (!out) return D3DERR_INVALIDCALL;
+	*out = new GXSurface(w, h, fmt);
+	return D3D_OK;
+}
+
+HRESULT GXDevice::CreateDepthStencilSurface(UINT w, UINT h, D3DFORMAT fmt, D3DMULTISAMPLE_TYPE, IDirect3DSurface8 **out)
+{
+	if (!out) return D3DERR_INVALIDCALL;
+	*out = new GXSurface(w, h, fmt);
+	return D3D_OK;
+}
+
+HRESULT GXDevice::CreateImageSurface(UINT w, UINT h, D3DFORMAT fmt, IDirect3DSurface8 **out)
+{
+	if (!out) return D3DERR_INVALIDCALL;
+	*out = new GXSurface(w, h, fmt);
+	return D3D_OK;
+}

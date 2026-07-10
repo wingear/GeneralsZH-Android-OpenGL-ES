@@ -42,3 +42,57 @@ HRESULT GXSurface::UnlockRect()
 {
 	return D3D_OK;
 }
+
+/*****************************************************************************
+ * GXTexture: цепочка мип-уровней из GXSurface.
+ */
+
+GXTexture::GXTexture(UINT width, UINT height, UINT levels, D3DFORMAT format)
+{
+	if (levels == 0) {   // 0 = полная мип-цепочка до 1x1
+		UINT w = width, h = height;
+		levels = 1;
+		while (w > 1 || h > 1) { w = (w > 1) ? w / 2 : 1; h = (h > 1) ? h / 2 : 1; ++levels; }
+	}
+	UINT w = width, h = height;
+	m_levels.reserve(levels);
+	for (UINT i = 0; i < levels; ++i) {
+		m_levels.push_back(new GXSurface(w, h, format));
+		w = (w > 1) ? w / 2 : 1;
+		h = (h > 1) ? h / 2 : 1;
+	}
+}
+
+GXTexture::~GXTexture()
+{
+	for (GXSurface *s : m_levels)
+		s->Release();
+}
+
+HRESULT GXTexture::GetLevelDesc(UINT level, D3DSURFACE_DESC *desc)
+{
+	if (level >= m_levels.size()) return D3DERR_INVALIDCALL;
+	return m_levels[level]->GetDesc(desc);
+}
+
+HRESULT GXTexture::GetSurfaceLevel(UINT level, IDirect3DSurface8 **surf)
+{
+	if (!surf) return D3DERR_INVALIDCALL;
+	*surf = nullptr;
+	if (level >= m_levels.size()) return D3DERR_INVALIDCALL;
+	m_levels[level]->AddRef();
+	*surf = m_levels[level];
+	return D3D_OK;
+}
+
+HRESULT GXTexture::LockRect(UINT level, D3DLOCKED_RECT *lr, const RECT *rect, DWORD flags)
+{
+	if (level >= m_levels.size()) return D3DERR_INVALIDCALL;
+	return m_levels[level]->LockRect(lr, rect, flags);
+}
+
+HRESULT GXTexture::UnlockRect(UINT level)
+{
+	if (level >= m_levels.size()) return D3DERR_INVALIDCALL;
+	return m_levels[level]->UnlockRect();
+}
