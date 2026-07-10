@@ -358,6 +358,7 @@ private:
 	GLint m_locAlphaFunc = -1, m_locAlphaRef = -1;
 	GLint m_locWorld = -1, m_locLighting = -1, m_locBaseCol = -1, m_locMatDiffuse = -1;
 	GLint m_locUseVtxDif = -1, m_locNumLights = -1, m_locLightDir = -1, m_locLightCol = -1;
+	GLint m_locTCI = -1;
 	GLuint m_scratchVBO = 0, m_scratchIBO = 0;   // для Draw*UP
 };
 

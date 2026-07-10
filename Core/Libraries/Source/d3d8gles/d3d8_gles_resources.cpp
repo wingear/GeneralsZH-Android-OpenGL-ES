@@ -46,6 +46,10 @@ HRESULT GXSurface::LockRect(D3DLOCKED_RECT *lr, const RECT *rect, DWORD)
 
 HRESULT GXSurface::UnlockRect()
 {
+	// Поверхность может быть уровнем текстуры (Get_Surface_Level → Lock/Unlock —
+	// так пишет тайлы TerrainTex): выгрузить уровень в GL.
+	if (m_owner)
+		m_owner->gx_upload_level(m_ownerLevel);
 	return D3D_OK;
 }
 

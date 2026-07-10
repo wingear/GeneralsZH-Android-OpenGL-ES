@@ -816,6 +816,28 @@ int main(int argc, char* argv[])
 				newArgv[n++] = xresVal;
 				newArgv[n++] = yresFlag;
 				newArgv[n++] = yresVal;
+				// GX-GLES: звук на порте не работает, а аудио-путь валит процесс
+				// (SIGABRT в RAMFile::openFromArchive при playSample3D после минут
+				// в меню). Глушим до отдельной аудио-вехи. Файл <files>/audio.txt
+				// с содержимым "on" вернёт звук для отладки.
+				{
+					static char noAudioFlag[] = "-noaudio";
+					bool audioOn = false;
+					const char *intBase2 = SDL_GetAndroidInternalStoragePath(); // SDL-owned
+					if (intBase2) {
+						char audioCfg[1024];
+						snprintf(audioCfg, sizeof(audioCfg), "%s/audio.txt", intBase2);
+						FILE *af = fopen(audioCfg, "r");
+						if (af) {
+							char buf[8] = {0};
+							if (fgets(buf, sizeof(buf), af) && strncmp(buf, "on", 2) == 0)
+								audioOn = true;
+							fclose(af);
+						}
+					}
+					if (!audioOn && n < 62)
+						newArgv[n++] = noAudioFlag;
+				}
 				newArgv[n] = nullptr;
 				__argv = newArgv;
 				__argc = n;

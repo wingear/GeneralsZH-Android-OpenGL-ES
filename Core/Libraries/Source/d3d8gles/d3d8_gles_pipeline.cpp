@@ -156,6 +156,7 @@ uniform ivec3 uCStage1;
 uniform ivec3 uAStage1;
 uniform int uAlphaFunc;   // 0=выкл, иначе D3DCMP 1..8
 uniform float uAlphaRef;
+uniform ivec2 uTCI;       // TEXCOORDINDEX стейджей 0/1: какой UV-набор сэмплит стейдж
 in vec4 vColor;
 in vec2 vUV0;
 in vec2 vUV1;
@@ -185,11 +186,11 @@ vec4 stageOp(ivec3 cs, ivec3 as_, vec4 tex, vec4 cur, vec4 dif) {
 void main() {
 	vec4 cur = vColor;
 	if (uCStage0.x != 1) {
-		vec4 t0 = uTex0Bound ? texture(uTex0, vUV0) : vec4(1.0);
+		vec4 t0 = uTex0Bound ? texture(uTex0, uTCI.x == 1 ? vUV1 : vUV0) : vec4(1.0);
 		cur = stageOp(uCStage0, uAStage0, t0, cur, vColor);
 	}
 	if (uCStage1.x != 1) {
-		vec4 t1 = uTex1Bound ? texture(uTex1, vUV1) : vec4(1.0);
+		vec4 t1 = uTex1Bound ? texture(uTex1, uTCI.y == 0 ? vUV0 : vUV1) : vec4(1.0);
 		cur = stageOp(uCStage1, uAStage1, t1, cur, vColor);
 	}
 	if (uAlphaFunc != 0) {
@@ -271,6 +272,7 @@ bool GXDevice::gx_ensure_program()
 	m_locNumLights  = glGetUniformLocation(m_prog, "uNumLights");
 	m_locLightDir   = glGetUniformLocation(m_prog, "uLightDir");
 	m_locLightCol   = glGetUniformLocation(m_prog, "uLightCol");
+	m_locTCI        = glGetUniformLocation(m_prog, "uTCI");
 	glUseProgram(m_prog);
 	glUniform1i(m_locTex0, 0);
 	glUniform1i(m_locTex1, 1);
@@ -402,6 +404,10 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 	}
 	glUniform1i(m_locAlphaFunc, m_rs[D3DRS_ALPHATESTENABLE] ? (GLint)m_rs[D3DRS_ALPHAFUNC] : 0);
 	glUniform1f(m_locAlphaRef, (float)(m_rs[D3DRS_ALPHAREF] & 0xFF) / 255.0f);
+	// TEXCOORDINDEX: террейн кладёт текстуру на stage1, а UV — в набор 0. TCI-флаги
+	// (camera-space texgen, старшие биты) не поддержаны — маскируем индекс.
+	glUniform2i(m_locTCI, (GLint)(m_tss[0][D3DTSS_TEXCOORDINDEX] & 0xFFFF),
+	            (GLint)(m_tss[1][D3DTSS_TEXCOORDINDEX] & 0xFFFF));
 	return true;
 }
 
