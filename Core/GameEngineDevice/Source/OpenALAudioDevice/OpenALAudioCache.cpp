@@ -1,7 +1,8 @@
 #include "OpenALAudioCache.h"
 
 // GeneralsX @feature android-port 06/07/2026 FFmpeg stub for Android.
-#if defined(__ANDROID__)
+// GX-GLES 10/07/2026: при SAGE_HAS_FFMPEG (минимальный Android-FFmpeg) — реальные заголовки.
+#if defined(__ANDROID__) && !defined(SAGE_HAS_FFMPEG)
 #include "VideoDevice/FFmpeg/FFmpegAndroidStub.h"
 #else
 extern "C" {

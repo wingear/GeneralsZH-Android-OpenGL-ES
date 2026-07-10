@@ -270,11 +270,27 @@ if(SAGE_USE_OPENAL)
     )
     # FFmpegFile.cpp is required by OpenALAudioCache for audio decoding;
     # add it here when RTS_BUILD_OPTION_FFMPEG has not already provided it.
-    # GeneralsX @feature android-port 06/07/2026 Android has no ffmpeg yet; use
-    # the stub implementation so the engine links (audio is silent until ffmpeg
-    # is hand-built for Android).
+    # GX-GLES @feature 10/07/2026 Android: реальный аудио-FFmpeg (минимальная
+    # статическая сборка docs/build-ffmpeg-android.sh: wav/mp3 демуксеры,
+    # PCM/ADPCM/MP3 декодеры). Без него — стаб и тишина.
     if(NOT RTS_BUILD_OPTION_FFMPEG)
-        if(ANDROID)
+        set(SAGE_ANDROID_FFMPEG_PREFIX "/gxbuild/ffmpeg-android" CACHE PATH
+            "Prefix минимального Android-FFmpeg (build-ffmpeg-android.sh)")
+        if(ANDROID AND EXISTS "${SAGE_ANDROID_FFMPEG_PREFIX}/lib/libavformat.a")
+            target_sources(corei_gameenginedevice_private INTERFACE
+                Source/VideoDevice/FFmpeg/FFmpegFile.cpp
+            )
+            target_include_directories(corei_gameenginedevice_private INTERFACE
+                ${SAGE_ANDROID_FFMPEG_PREFIX}/include
+            )
+            target_link_libraries(corei_gameenginedevice_private INTERFACE
+                ${SAGE_ANDROID_FFMPEG_PREFIX}/lib/libavformat.a
+                ${SAGE_ANDROID_FFMPEG_PREFIX}/lib/libavcodec.a
+                ${SAGE_ANDROID_FFMPEG_PREFIX}/lib/libavutil.a
+            )
+            # выключает FFmpegAndroidStub в OpenALAudioManager/Cache
+            target_compile_definitions(corei_gameenginedevice_public INTERFACE SAGE_HAS_FFMPEG)
+        elseif(ANDROID)
             target_sources(corei_gameenginedevice_private INTERFACE
                 Source/VideoDevice/FFmpeg/FFmpegFileStub.cpp
             )

@@ -86,7 +86,7 @@ static const Int DISALLOW_SPEECH_MAX_FRAMES = 30 * 15;
 // Android (vcpkg ffmpeg:arm64-android is broken). Stub the includes so the
 // engine compiles; audio decoding (speech/EVA) is disabled until ffmpeg is
 // hand-built for Android. Visuals + touch work without it.
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) && !defined(SAGE_HAS_FFMPEG)
 #include "VideoDevice/FFmpeg/FFmpegAndroidStub.h"
 #else
 extern "C" {
