@@ -1798,6 +1798,8 @@ FontCharsClass::Create_Freetype_Font (const char *font_name)
 	//	Locate the font file using Fontconfig
 	//
 	const char *font_path = Locate_Font_FontConfig( font_name );
+	// GX-GLES TEMP diag: где рвётся цепочка текста (убрать после G3)
+	fprintf( stderr, "GXFONT: locate '%s' -> %s\n", font_name, font_path ? font_path : "(null)" );
 	if ( font_path == nullptr ) {
 		FT_Done_FreeType( FTLibrary );
 		FTLibrary = nullptr;
@@ -1808,6 +1810,7 @@ FontCharsClass::Create_Freetype_Font (const char *font_name)
 	//	Load the font face
 	//
 	error = FT_New_Face( FTLibrary, font_path, 0, &FTFace );
+	fprintf( stderr, "GXFONT: FT_New_Face '%s' err=%d\n", font_path, error );
 	if ( error != 0 ) {
 		FT_Done_FreeType( FTLibrary );
 		FTLibrary = nullptr;

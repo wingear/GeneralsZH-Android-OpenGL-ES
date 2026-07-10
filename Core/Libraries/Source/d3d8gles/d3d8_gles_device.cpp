@@ -1,4 +1,5 @@
 #include "d3d8_gles.h"
+#include "gx_format.h"
 
 // Кадровые методы GXDevice. Тела G0.4 (контекст уже создан в CreateDevice);
 // в каркасе G0.3 недостижимы — CreateDevice ещё возвращает NOTAVAILABLE.
@@ -18,6 +19,20 @@ GXDevice::GXDevice(SDL_Window *win, SDL_GLContext ctx, const D3DPRESENT_PARAMETE
 	memset(&m_world, 0, sizeof(m_world)); m_world._11 = m_world._22 = m_world._33 = m_world._44 = 1.0f;
 	m_view = m_world;
 	m_proj = m_world;
+	// Дефолты texture stage states (D3D8): стейдж 0 модулирует текстуру с diffuse,
+	// стейджи выше — выключены; адресация WRAP, фильтры LINEAR.
+	for (int st = 0; st < 2; ++st) {
+		m_tss[st][D3DTSS_COLOROP]   = (st == 0) ? D3DTOP_MODULATE : D3DTOP_DISABLE;
+		m_tss[st][D3DTSS_COLORARG1] = D3DTA_TEXTURE;
+		m_tss[st][D3DTSS_COLORARG2] = D3DTA_CURRENT;
+		m_tss[st][D3DTSS_ALPHAOP]   = (st == 0) ? D3DTOP_SELECTARG1 : D3DTOP_DISABLE;
+		m_tss[st][D3DTSS_ALPHAARG1] = D3DTA_TEXTURE;
+		m_tss[st][D3DTSS_ALPHAARG2] = D3DTA_CURRENT;
+		m_tss[st][D3DTSS_ADDRESSU]  = D3DTADDRESS_WRAP;
+		m_tss[st][D3DTSS_ADDRESSV]  = D3DTADDRESS_WRAP;
+		m_tss[st][D3DTSS_MAGFILTER] = D3DTEXF_LINEAR;
+		m_tss[st][D3DTSS_MINFILTER] = D3DTEXF_LINEAR;
+	}
 }
 
 HRESULT GXDevice::TestCooperativeLevel() { return D3D_OK; }
@@ -136,5 +151,52 @@ HRESULT GXDevice::CreateImageSurface(UINT w, UINT h, D3DFORMAT fmt, IDirect3DSur
 {
 	if (!out) return D3DERR_INVALIDCALL;
 	*out = new GXSurface(w, h, fmt);
+	return D3D_OK;
+}
+
+// CPU-копия поверхность→поверхность + выгрузка в GL, если приёмник — уровень
+// текстуры. Путь текста: Render2DSentence блитит глифы в ImageSurface и копирует
+// в текстуру ИМЕННО этим вызовом (render2dsentence.cpp Build_Textures).
+HRESULT GXDevice::CopyRects(IDirect3DSurface8 *srcS, const RECT *rects, UINT rectCount,
+                            IDirect3DSurface8 *dstS, const POINT *points)
+{
+	GXSurface *src = static_cast<GXSurface *>(srcS);
+	GXSurface *dst = static_cast<GXSurface *>(dstS);
+	if (!src || !dst) return D3DERR_INVALIDCALL;
+	if (src->m_desc.Format != dst->m_desc.Format) {
+		GXWARN("CopyRects format mismatch %d != %d", (int)src->m_desc.Format, (int)dst->m_desc.Format);
+		return D3DERR_INVALIDCALL;
+	}
+	if (src->m_bits.empty())
+		return D3D_OK;   // в источнике ничего не рисовали
+	if (dst->m_bits.empty())
+		dst->m_bits.resize(dst->m_desc.Size);
+
+	const GXFormatInfo fi = gx_format_info(src->m_desc.Format);
+	const UINT bpp = fi.compressed ? 0 : fi.bytesPerPixel;
+	const UINT srcPitch = gx_surface_pitch(src->m_desc.Format, src->m_desc.Width);
+	const UINT dstPitch = gx_surface_pitch(dst->m_desc.Format, dst->m_desc.Width);
+
+	if (!rects || rectCount == 0) {
+		// вся поверхность
+		const UINT rows = fi.compressed ? (src->m_desc.Height + 3) / 4 : src->m_desc.Height;
+		const UINT rowBytes = srcPitch < dstPitch ? srcPitch : dstPitch;
+		const UINT maxRows = fi.compressed ? (dst->m_desc.Height + 3) / 4 : dst->m_desc.Height;
+		for (UINT y = 0; y < rows && y < maxRows; ++y)
+			memcpy(dst->m_bits.data() + (size_t)y * dstPitch, src->m_bits.data() + (size_t)y * srcPitch, rowBytes);
+	} else if (bpp) {
+		for (UINT i = 0; i < rectCount; ++i) {
+			const RECT &r = rects[i];
+			const LONG dx = points ? points[i].x : r.left;
+			const LONG dy = points ? points[i].y : r.top;
+			const UINT wpx = (UINT)(r.right - r.left), hpx = (UINT)(r.bottom - r.top);
+			for (UINT y = 0; y < hpx; ++y)
+				memcpy(dst->m_bits.data() + ((size_t)(dy + y) * dstPitch) + (size_t)dx * bpp,
+				       src->m_bits.data() + ((size_t)(r.top + y) * srcPitch) + (size_t)r.left * bpp,
+				       (size_t)wpx * bpp);
+		}
+	}
+	if (dst->m_owner)
+		dst->m_owner->gx_upload_level(dst->m_ownerLevel);
 	return D3D_OK;
 }

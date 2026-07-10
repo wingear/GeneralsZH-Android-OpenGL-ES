@@ -380,21 +380,16 @@ int main(int argc, char* argv[])
 		// into assets/fonts/. Extract them once on first launch so the engine can
 		// read them via standard stdio.
 		{
+			// GX-GLES fix: извлекаем шрифты РЯДОМ с реальным GameData (куда указывает
+			// CNC_ZH_INSTALLPATH — установлен выше для external ИЛИ internal), а не
+			// гадаем по external-пути: GameData во внутреннем хранилище давал
+			// extractBase на несуществующий внешний каталог → mkdir падал → нет текста.
 			char fontsDir[1024];
 			const char *extractBase = nullptr;
-			const char *extFiles2 = SDL_GetAndroidExternalStoragePath();
-			if (extFiles2 != nullptr) {
-				snprintf(fontsDir, sizeof(fontsDir), "%s/GameData/fonts", extFiles2);
+			const char *installPath = getenv("CNC_ZH_INSTALLPATH");
+			if (installPath != nullptr && installPath[0] == '/') {
+				snprintf(fontsDir, sizeof(fontsDir), "%s/fonts", installPath);
 				extractBase = fontsDir;
-				// linux-port fix: НЕ освобождаем (SDL-owned static, см. выше).
-			}
-			if (extractBase == nullptr) {
-				const char *intFiles2 = SDL_GetAndroidInternalStoragePath();
-				if (intFiles2 != nullptr) {
-					snprintf(fontsDir, sizeof(fontsDir), "%s/GameData/fonts", intFiles2);
-					extractBase = fontsDir;
-					// linux-port fix: НЕ освобождаем — SDL_GetAndroidInternalStoragePath() тоже SDL-owned static.
-				}
 			}
 
 			if (extractBase != nullptr) {

@@ -239,7 +239,7 @@ public:
 	HRESULT STDMETHODCALLTYPE CreateImageSurface(UINT w, UINT h, D3DFORMAT fmt, IDirect3DSurface8 **out) override;
 	HRESULT STDMETHODCALLTYPE CreateVolumeTexture(UINT, UINT, UINT, UINT, DWORD, D3DFORMAT, D3DPOOL, IDirect3DVolumeTexture8 **out) override { if (out) *out = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
 	HRESULT STDMETHODCALLTYPE CreateCubeTexture(UINT, UINT, DWORD, D3DFORMAT, D3DPOOL, IDirect3DCubeTexture8 **out) override { if (out) *out = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
-	HRESULT STDMETHODCALLTYPE CopyRects(IDirect3DSurface8 *, const RECT *, UINT, IDirect3DSurface8 *, const POINT *) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE CopyRects(IDirect3DSurface8 *src, const RECT *rects, UINT rectCount, IDirect3DSurface8 *dst, const POINT *points) override;
 	HRESULT STDMETHODCALLTYPE UpdateTexture(IDirect3DBaseTexture8 *, IDirect3DBaseTexture8 *) override { GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE GetFrontBuffer(IDirect3DSurface8 *) override { GX_STUB(D3DERR_NOTAVAILABLE); }
 	HRESULT STDMETHODCALLTYPE SetRenderTarget(IDirect3DSurface8 *rt, IDirect3DSurface8 *z) override;
@@ -266,13 +266,9 @@ public:
 	HRESULT STDMETHODCALLTYPE GetClipStatus(D3DCLIPSTATUS8 *cs) override { if (cs) memset(cs, 0, sizeof(*cs)); GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE GetTexture(DWORD, IDirect3DBaseTexture8 **t) override { if (t) *t = nullptr; GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE GetTextureStageState(DWORD, D3DTEXTURESTAGESTATETYPE, DWORD *v) override { if (v) *v = 0; GX_STUB(D3D_OK); }
-	// G3-разведка: копим уникальные (stage,state,value) — реальное подмножество для шейдер-вариантов.
 	HRESULT STDMETHODCALLTYPE SetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE type, DWORD value) override {
-		static uint8_t seen[4][64][2] = {};   // stage x state x (value-хэш неточный: логируем первые смены)
-		if (stage < 4 && (UINT)type < 64 && seen[stage][type][0] < 3) {
-			++seen[stage][type][0];
-			GXLOG("TSS stage=%lu state=%u value=%lu", (unsigned long)stage, (UINT)type, (unsigned long)value);
-		}
+		if (stage < 2 && (UINT)type < 33)
+			m_tss[stage][type] = value;
 		return D3D_OK;
 	}
 	HRESULT STDMETHODCALLTYPE ValidateDevice(DWORD *passes) override { if (passes) *passes = 1; GX_STUB(D3D_OK); }
@@ -321,14 +317,17 @@ private:
 	GXVertexBuffer *m_vb = nullptr; UINT m_vbStride = 0;
 	GXIndexBuffer *m_ib = nullptr;  UINT m_ibBase = 0;
 	GXTexture *m_tex[2] = {nullptr, nullptr};
-	DWORD m_rs[256] = {};   // последнее значение каждого renderstate (Get + отложенная семантика G3)
+	DWORD m_rs[256] = {};        // последнее значение каждого renderstate (Get + отложенная семантика G3)
+	DWORD m_tss[2][33] = {};     // texture stage states (дефолты D3D8 — в конструкторе)
 	// --- render-to-texture ---
 	GLuint m_curFbo = 0;        // 0 = default framebuffer
 	UINT m_rtWidth = 0, m_rtHeight = 0;   // размер текущего таргета (для viewport-флипа)
 	// --- GL-объекты конвейера ---
 	GLuint m_prog = 0;
-	GLint m_locMVP = -1, m_locRhw = -1, m_locScreen = -1, m_locUseTex0 = -1, m_locTex0 = -1;
-	GLint m_locFlipY = -1;
+	GLint m_locMVP = -1, m_locRhw = -1, m_locScreen = -1, m_locFlipY = -1;
+	GLint m_locTex0 = -1, m_locTex1 = -1, m_locTex0Bound = -1, m_locTex1Bound = -1;
+	GLint m_locCStage[2] = {-1, -1}, m_locAStage[2] = {-1, -1};
+	GLint m_locAlphaFunc = -1, m_locAlphaRef = -1;
 	GLuint m_scratchVBO = 0, m_scratchIBO = 0;   // для Draw*UP
 };
 

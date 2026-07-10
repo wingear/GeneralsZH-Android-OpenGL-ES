@@ -20,6 +20,8 @@ struct GXFvfLayout {
 	int diffuseOffset = -1;
 	int uv0Offset = -1;
 	int uv0Size = 2;        // компонент float
+	int uv1Offset = -1;
+	int uv1Size = 2;
 };
 
 GXFvfLayout gx_parse_fvf(DWORD fvf)
@@ -41,6 +43,7 @@ GXFvfLayout gx_parse_fvf(DWORD fvf)
 		const DWORD bits = (fvf >> (16 + i * 2)) & 3;
 		const UINT comps = (bits == 0) ? 2 : (bits == 1) ? 3 : (bits == 2) ? 4 : 1;
 		if (i == 0) { L.uv0Offset = (int)off; L.uv0Size = (int)comps; }
+		if (i == 1) { L.uv1Offset = (int)off; L.uv1Size = (int)comps; }
 		off += comps * 4;
 	}
 	L.stride = off;
@@ -91,12 +94,14 @@ const char *GX_VS = R"(#version 300 es
 layout(location=0) in vec4 aPos;
 layout(location=2) in vec4 aColor;
 layout(location=3) in vec2 aUV0;
+layout(location=4) in vec2 aUV1;
 uniform mat4 uMVP;
 uniform bool uRhw;
 uniform vec2 uScreen;
 uniform float uFlipY;   // -1 при рендере в FBO: строка 0 текстуры = верх (D3D-сэмплинг)
 out vec4 vColor;
 out vec2 vUV0;
+out vec2 vUV1;
 void main() {
 	if (uRhw) {
 		// XYZRHW: экранные пиксели (Y вниз) -> NDC
@@ -109,20 +114,73 @@ void main() {
 	gl_Position.y *= uFlipY;
 	vColor = aColor.bgra;   // D3DCOLOR в памяти: B,G,R,A
 	vUV0 = aUV0;
+	vUV1 = aUV1;
 }
 )";
 
+// Fixed-function комбайнер: 2 стейджа D3D8 (COLOROP/ALPHAOP + args) + альфа-тест.
+// Коды D3DTOP: 1=DISABLE 2=SELECTARG1 3=SELECTARG2 4=MODULATE 5=MOD2X 6=MOD4X 7=ADD.
+// Коды D3DTA: 0=DIFFUSE 1=CURRENT 2=TEXTURE (прочее → CURRENT).
 const char *GX_FS = R"(#version 300 es
 precision mediump float;
 uniform sampler2D uTex0;
-uniform bool uUseTex0;
+uniform sampler2D uTex1;
+uniform bool uTex0Bound;
+uniform bool uTex1Bound;
+uniform ivec3 uCStage0;   // x=op y=arg1 z=arg2
+uniform ivec3 uAStage0;
+uniform ivec3 uCStage1;
+uniform ivec3 uAStage1;
+uniform int uAlphaFunc;   // 0=выкл, иначе D3DCMP 1..8
+uniform float uAlphaRef;
 in vec4 vColor;
 in vec2 vUV0;
+in vec2 vUV1;
 out vec4 fragColor;
+vec4 pick(int a, vec4 tex, vec4 cur, vec4 dif) {
+	if (a == 2) return tex;
+	if (a == 0) return dif;
+	return cur;
+}
+vec4 stageOp(ivec3 cs, ivec3 as_, vec4 tex, vec4 cur, vec4 dif) {
+	vec4 c1 = pick(cs.y, tex, cur, dif), c2 = pick(cs.z, tex, cur, dif);
+	vec4 a1 = pick(as_.y, tex, cur, dif), a2 = pick(as_.z, tex, cur, dif);
+	vec3 rgb = cs.x == 2 ? c1.rgb
+	         : cs.x == 3 ? c2.rgb
+	         : cs.x == 4 ? c1.rgb * c2.rgb
+	         : cs.x == 5 ? c1.rgb * c2.rgb * 2.0
+	         : cs.x == 6 ? c1.rgb * c2.rgb * 4.0
+	         : cs.x == 7 ? c1.rgb + c2.rgb
+	         : cur.rgb;
+	float a = as_.x == 2 ? a1.a
+	        : as_.x == 3 ? a2.a
+	        : as_.x == 4 ? a1.a * a2.a
+	        : as_.x == 7 ? a1.a + a2.a
+	        : cur.a;
+	return vec4(rgb, a);
+}
 void main() {
-	vec4 c = vColor;
-	if (uUseTex0) c *= texture(uTex0, vUV0);
-	fragColor = c;
+	vec4 cur = vColor;
+	if (uCStage0.x != 1) {
+		vec4 t0 = uTex0Bound ? texture(uTex0, vUV0) : vec4(1.0);
+		cur = stageOp(uCStage0, uAStage0, t0, cur, vColor);
+	}
+	if (uCStage1.x != 1) {
+		vec4 t1 = uTex1Bound ? texture(uTex1, vUV1) : vec4(1.0);
+		cur = stageOp(uCStage1, uAStage1, t1, cur, vColor);
+	}
+	if (uAlphaFunc != 0) {
+		bool pass = uAlphaFunc == 8
+		         || (uAlphaFunc == 1 ? false
+		           : uAlphaFunc == 2 ? cur.a <  uAlphaRef + 0.002 && cur.a > uAlphaRef - 0.002
+		           : uAlphaFunc == 3 ? cur.a <  uAlphaRef
+		           : uAlphaFunc == 4 ? cur.a <= uAlphaRef
+		           : uAlphaFunc == 5 ? cur.a >  uAlphaRef
+		           : uAlphaFunc == 6 ? cur.a != uAlphaRef
+		           : cur.a >= uAlphaRef);
+		if (!pass) discard;
+	}
+	fragColor = cur;
 }
 )";
 
@@ -168,12 +226,23 @@ bool GXDevice::gx_ensure_program()
 		glDeleteProgram(m_prog); m_prog = 0;
 		return false;
 	}
-	m_locMVP     = glGetUniformLocation(m_prog, "uMVP");
-	m_locRhw     = glGetUniformLocation(m_prog, "uRhw");
-	m_locScreen  = glGetUniformLocation(m_prog, "uScreen");
-	m_locUseTex0 = glGetUniformLocation(m_prog, "uUseTex0");
-	m_locTex0    = glGetUniformLocation(m_prog, "uTex0");
-	m_locFlipY   = glGetUniformLocation(m_prog, "uFlipY");
+	m_locMVP       = glGetUniformLocation(m_prog, "uMVP");
+	m_locRhw       = glGetUniformLocation(m_prog, "uRhw");
+	m_locScreen    = glGetUniformLocation(m_prog, "uScreen");
+	m_locFlipY     = glGetUniformLocation(m_prog, "uFlipY");
+	m_locTex0      = glGetUniformLocation(m_prog, "uTex0");
+	m_locTex1      = glGetUniformLocation(m_prog, "uTex1");
+	m_locTex0Bound = glGetUniformLocation(m_prog, "uTex0Bound");
+	m_locTex1Bound = glGetUniformLocation(m_prog, "uTex1Bound");
+	m_locCStage[0] = glGetUniformLocation(m_prog, "uCStage0");
+	m_locAStage[0] = glGetUniformLocation(m_prog, "uAStage0");
+	m_locCStage[1] = glGetUniformLocation(m_prog, "uCStage1");
+	m_locAStage[1] = glGetUniformLocation(m_prog, "uAStage1");
+	m_locAlphaFunc = glGetUniformLocation(m_prog, "uAlphaFunc");
+	m_locAlphaRef  = glGetUniformLocation(m_prog, "uAlphaRef");
+	glUseProgram(m_prog);
+	glUniform1i(m_locTex0, 0);
+	glUniform1i(m_locTex1, 1);
 	glGenBuffers(1, &m_scratchVBO);
 	glGenBuffers(1, &m_scratchIBO);
 	GXLOG("universal FF shader linked");
@@ -213,27 +282,50 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 		glVertexAttrib4f(2, 1.0f, 1.0f, 1.0f, 1.0f);   // .bgra от белого — белый
 	}
 	++g_gxDrawCalls;
-	// Диагностика G2: детали первых 25 draw-вызовов сессии.
-	static int drawDiagLeft = 25;
-	if (drawDiagLeft > 0) {
-		--drawDiagLeft;
-		GXLOG("drawdiag fvf=0x%lx stride=%u rhw=%d diffuse@%d uv@%d tex=%p blend=%lu src=%lu dst=%lu",
-		      (unsigned long)m_fvf, effStride, L.rhw ? 1 : 0, L.diffuseOffset, L.uv0Offset,
-		      (void *)m_tex[0], (unsigned long)m_rs[D3DRS_ALPHABLENDENABLE],
-		      (unsigned long)m_rs[D3DRS_SRCBLEND], (unsigned long)m_rs[D3DRS_DESTBLEND]);
-	}
-	const bool useTex = (m_tex[0] != nullptr) && (L.uv0Offset >= 0);
-	if (useTex) {
-		++g_gxTexturedDraws;
+	if (m_tex[0]) ++g_gxTexturedDraws;
+
+	// UV-атрибуты
+	if (L.uv0Offset >= 0) {
 		glVertexAttribPointer(3, L.uv0Size, GL_FLOAT, GL_FALSE, (GLsizei)effStride, vertexBase + L.uv0Offset);
 		glEnableVertexAttribArray(3);
-		glActiveTexture(GL_TEXTURE0);
-		m_tex[0]->gx_bind();
-		glUniform1i(m_locTex0, 0);
 	} else {
 		glDisableVertexAttribArray(3);
 	}
-	glUniform1i(m_locUseTex0, useTex ? 1 : 0);
+	if (L.uv1Offset >= 0) {
+		glVertexAttribPointer(4, L.uv1Size, GL_FLOAT, GL_FALSE, (GLsizei)effStride, vertexBase + L.uv1Offset);
+		glEnableVertexAttribArray(4);
+	} else {
+		glDisableVertexAttribArray(4);
+	}
+
+	// Текстуры обоих стейджей + сэмплер-стейты из TSS (адресация/фильтры)
+	static const GLint addrMap[5] = {GL_REPEAT, GL_REPEAT, GL_MIRRORED_REPEAT, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE};
+	for (int st = 0; st < 2; ++st) {
+		glActiveTexture(GL_TEXTURE0 + st);
+		if (m_tex[st]) {
+			m_tex[st]->gx_bind();
+			const DWORD au = m_tss[st][D3DTSS_ADDRESSU], av = m_tss[st][D3DTSS_ADDRESSV];
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, addrMap[au < 5 ? au : 0]);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, addrMap[av < 5 ? av : 0]);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
+			                m_tss[st][D3DTSS_MAGFILTER] == D3DTEXF_POINT ? GL_NEAREST : GL_LINEAR);
+		} else {
+			glBindTexture(GL_TEXTURE_2D, 0);
+		}
+	}
+	glActiveTexture(GL_TEXTURE0);
+	glUniform1i(m_locTex0Bound, m_tex[0] ? 1 : 0);
+	glUniform1i(m_locTex1Bound, m_tex[1] ? 1 : 0);
+
+	// Комбайнер стейджей + альфа-тест
+	for (int st = 0; st < 2; ++st) {
+		glUniform3i(m_locCStage[st], (GLint)m_tss[st][D3DTSS_COLOROP],
+		            (GLint)(m_tss[st][D3DTSS_COLORARG1] & 0xF), (GLint)(m_tss[st][D3DTSS_COLORARG2] & 0xF));
+		glUniform3i(m_locAStage[st], (GLint)m_tss[st][D3DTSS_ALPHAOP],
+		            (GLint)(m_tss[st][D3DTSS_ALPHAARG1] & 0xF), (GLint)(m_tss[st][D3DTSS_ALPHAARG2] & 0xF));
+	}
+	glUniform1i(m_locAlphaFunc, m_rs[D3DRS_ALPHATESTENABLE] ? (GLint)m_rs[D3DRS_ALPHAFUNC] : 0);
+	glUniform1f(m_locAlphaRef, (float)(m_rs[D3DRS_ALPHAREF] & 0xFF) / 255.0f);
 	return true;
 }
 
