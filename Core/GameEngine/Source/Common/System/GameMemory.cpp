@@ -3275,6 +3275,10 @@ void STLSpecialAlloc::deallocate(void* __p, size_t)
 	TheDynamicMemoryAllocator->freeBytes(__p);
 }
 
+// GX-GLES @note 11/07/2026 Эти глобальные оверрайды требуют, чтобы ВЕСЬ C++
+// рантайм жил внутри libmain: с libc++_shared явные инстанциации basic_string
+// освобождали пуловые буферы через scudo (краши #3/#5). Android собирается с
+// ANDROID_STL=c++_static — не переключать обратно на shared!
 //-----------------------------------------------------------------------------
 /**
 	overload for global operator new; send requests to TheDynamicMemoryAllocator.

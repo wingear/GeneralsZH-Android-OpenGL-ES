@@ -229,6 +229,7 @@ VideoStreamInterface*	FFmpegVideoPlayer::open( AsciiString movieTitle )
 	VideoStreamInterface*	stream = nullptr;
 
 	const Video* pVideo = getVideo(movieTitle);
+	fprintf(stderr, "GXVIDEO: open('%s') video=%s\n", movieTitle.str(), pVideo ? pVideo->m_filename.str() : "(not found)");
 	if (pVideo) {
 		DEBUG_LOG(("FFmpegVideoPlayer::createStream() - About to open bink file"));
 
@@ -256,6 +257,7 @@ VideoStreamInterface*	FFmpegVideoPlayer::open( AsciiString movieTitle )
 			DEBUG_ASSERTLOG(!file, ("opened bink file %s", filePath));
 		}
 
+		fprintf(stderr, "GXVIDEO: file %s -> stream %s\n", file ? "OPENED" : "NOT FOUND", file ? "creating" : "none");
 		DEBUG_LOG(("FFmpegVideoPlayer::createStream() - About to create stream"));
 		stream = createStream( file );
 	}

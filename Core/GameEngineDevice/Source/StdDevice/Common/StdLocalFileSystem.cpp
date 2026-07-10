@@ -35,11 +35,10 @@
 #include <algorithm>
 #include <filesystem>
 
-#ifdef __ANDROID__
-#include <android/log.h>  // linux-port(diag): узкая диагностика краша GlobalData
-#define GXDIAG(...) __android_log_print(ANDROID_LOG_INFO, "GXDIAG", __VA_ARGS__)
-#else
-#define GXDIAG(...) ((void)0)
+#ifndef _WIN32
+#include <dirent.h>
+#include <strings.h>
+#include <sys/stat.h>
 #endif
 
 #ifndef _WIN32
@@ -47,7 +46,10 @@
 // On Linux/macOS the game binary's cwd and the data directory (asset root, CNC_GENERALS_ZH_PATH) are separate.
 // The StdBIGFileSystem sets this after resolving the primary asset directory so that relative paths like
 // "Data\Scripts\SkirmishScripts.scb" can be found in the asset root when the cwd lookup fails.
-static std::filesystem::path s_assetFallbackPath;
+// GX-GLES @bugfix 11/07/2026 Краш #3: хранение в static std::filesystem::path давало
+// Scudo heap corruption при первом же использовании (append на копии) — плоский буфер
+// без кучи снимает вопрос о владении/инициализации целиком.
+static char s_assetFallbackPath[1024] = {0};
 #endif
 
 StdLocalFileSystem::StdLocalFileSystem() : LocalFileSystem()
@@ -56,6 +58,48 @@ StdLocalFileSystem::StdLocalFileSystem() : LocalFileSystem()
 
 StdLocalFileSystem::~StdLocalFileSystem() {
 }
+
+#ifndef _WIN32
+// GX-GLES @bugfix 11/07/2026 Честный фикс краша #3: старый case-insensitive
+// траверсал на std::filesystem вызывал heap corruption на bionic (Scudo
+// «corrupted chunk header» при первом относительном пути). Переписан на
+// POSIX-примитивы (stat/opendir/readdir) без итераторов std::filesystem.
+// base — корень поиска ("" = cwd), rel — путь с '/'-разделителями.
+static bool resolveCaseInsensitivePath(const std::string &base, const std::string &rel, std::string &out)
+{
+	std::string cur = base;
+	size_t pos = 0;
+	while (pos < rel.size()) {
+		const size_t next = rel.find('/', pos);
+		const std::string comp = rel.substr(pos, (next == std::string::npos ? rel.size() : next) - pos);
+		pos = (next == std::string::npos) ? rel.size() : next + 1;
+		if (comp.empty() || comp == ".")
+			continue;
+		const std::string probe = cur.empty() ? comp : cur + "/" + comp;
+		struct stat st;
+		if (stat(probe.c_str(), &st) == 0) {
+			cur = probe;
+			continue;
+		}
+		DIR *d = opendir(cur.empty() ? "." : cur.c_str());
+		if (d == nullptr)
+			return false;
+		bool found = false;
+		while (dirent *e = readdir(d)) {
+			if (strcasecmp(e->d_name, comp.c_str()) == 0) {
+				cur = cur.empty() ? std::string(e->d_name) : cur + "/" + e->d_name;
+				found = true;
+				break;
+			}
+		}
+		closedir(d);
+		if (!found)
+			return false;
+	}
+	out = cur;
+	return true;
+}
+#endif
 
 //DECLARE_PERF_TIMER(StdLocalFileSystem_openFile)
 static std::filesystem::path fixFilenameFromWindowsPath(const Char *filename, Int access)
@@ -70,10 +114,6 @@ static std::filesystem::path fixFilenameFromWindowsPath(const Char *filename, In
 	// Convert the filename to a std::filesystem::path and pass that
 	std::filesystem::path path(std::move(fixedFilename));
 
-	// linux-port(diag): ВРЕМЕННЫЙ тест изоляции — пропуск case-insensitive траверсала.
-	GXDIAG("fixName: pre-traversal return test for '%s'", path.string().c_str());
-	return path;
-
 #ifndef _WIN32
 	// check if the file exists to see if fixup is required
 	// if it's not found try to match disregarding case sensitivity
@@ -82,124 +122,37 @@ static std::filesystem::path fixFilenameFromWindowsPath(const Char *filename, In
 	if (!std::filesystem::exists(path, ec) &&
 		((!(access & File::WRITE)) || ((access & File::WRITE) && !std::filesystem::exists(path.parent_path(), ec))))
 	{
-		// GeneralsX @bugfix felipebraz 23/03/2026 Before attempting expensive case-insensitive cwd traversal,
-		// check if the relative path resolves directly from the asset root (e.g. CNC_GENERALS_ZH_PATH).
-		// On Windows cwd == install dir so this is never needed; on Linux/macOS they are separate.
-		if (!s_assetFallbackPath.empty() && path.is_relative()) {
-			std::filesystem::path assetRootPath = s_assetFallbackPath / path;
+		const std::string rel = path.string();
+		std::string resolved;
+
+		// 1) asset root (CNC_*_INSTALLPATH): сперва точный, затем без учёта регистра
+		if (s_assetFallbackPath[0] != '\0' && path.is_relative()) {
+			const std::string assetRoot(s_assetFallbackPath);
+			std::filesystem::path assetRootPath = std::filesystem::path(assetRoot + "/" + rel);
 			std::error_code ecAsset;
 			const bool writeAndParentExists = (access & File::WRITE) && std::filesystem::exists(assetRootPath.parent_path(), ecAsset);
 			if (std::filesystem::exists(assetRootPath, ecAsset) || writeAndParentExists) {
 				return assetRootPath;
 			}
-
-			#ifdef __linux__
-			// GeneralsX @bugfix BenderAI 11/05/2026 Linux: resolve case-insensitive paths from asset root.
-			// Some cursor files are lowercase on disk (e.g. sccpointer.ani) while INI references mixed-case names.
-			// The existing case-insensitive traversal below only checks cwd, not the asset root fallback.
-			std::filesystem::path assetRootFixed = s_assetFallbackPath;
-			std::filesystem::path assetRootCurrent = s_assetFallbackPath;
-			bool assetRootFound = true;
-			for (const auto& p : path)
-			{
-				std::filesystem::path pathFixedPart;
-				std::error_code ecAssetCase;
-				if (std::filesystem::exists(assetRootCurrent / p, ecAssetCase))
-				{
-					pathFixedPart = p;
-				}
-				else
-				{
-					for (auto& entry : std::filesystem::directory_iterator(assetRootCurrent, ecAssetCase))
-					{
-						if (strcasecmp(entry.path().filename().string().c_str(), p.string().c_str()) == 0)
-						{
-							pathFixedPart = entry.path().filename();
-							break;
-						}
-					}
-				}
-
-				if (pathFixedPart.empty())
-				{
-					assetRootFound = false;
-					break;
-				}
-
-				assetRootFixed /= pathFixedPart;
-				assetRootCurrent /= pathFixedPart;
+			if (resolveCaseInsensitivePath(assetRoot, rel, resolved)) {
+				return std::filesystem::path(resolved);
 			}
-
-			if (assetRootFound)
-			{
-				std::error_code ecAssetFixed;
-				const bool writeAndParentExistsFixed = (access & File::WRITE)
-					&& std::filesystem::exists(assetRootFixed.parent_path(), ecAssetFixed);
-				if (std::filesystem::exists(assetRootFixed, ecAssetFixed) || writeAndParentExistsFixed)
-				{
-					return assetRootFixed;
-				}
-			}
-			#endif
 		}
-		// Traverse path to try and match case-insensitively
-		std::filesystem::path parent = path.parent_path();
 
-		std::filesystem::path pathFixed;
-		std::filesystem::path pathCurrent;
-		// GeneralsX @build felipebraz 20/06/2025 const auto& required because libc++ std::filesystem::path iterator yields temporaries (non-const lvalue reference would fail on Apple clang)
-		for (const auto& p : path)
-		{
-			std::filesystem::path pathFixedPart;
-			if (pathCurrent.empty())
-			{
-				// Load the first part of the path
-				pathFixed /= p;
-				pathCurrent /= p;
-				continue;
-			}
-
-			if (std::filesystem::exists(pathCurrent / p, ec))
-			{
-				pathFixedPart = p;
-			}
-			else if (std::filesystem::exists(pathFixed / p, ec))
-			{
-				pathFixedPart = p;
-			}
-			else
-			{
-				// Check if the subpath exists using case-insensitive comparison
-				for (auto& entry : std::filesystem::directory_iterator(pathFixed, ec))
-				{
-					if (strcasecmp(entry.path().filename().string().c_str(), p.string().c_str()) == 0)
-					{
-						pathFixedPart = entry.path().filename();
-						break;
-					}
-				}
-			}
-
-			if (pathFixedPart.empty())
-			{
-				// Required to allow creation of new files
-				if (!(access & File::WRITE))
-				{
-					DEBUG_LOG(("StdLocalFileSystem::fixFilenameFromWindowsPath - Error finding file %s", filename.string().c_str()));
-					DEBUG_LOG(("StdLocalFileSystem::fixFilenameFromWindowsPath - Got so far %s", pathCurrent.string().c_str()));
-
-					return std::filesystem::path();
-				}
-
-				// Use the last known good path
-				pathFixed = p;
-			}
-
-			// Copy of the current path to mirror the current depth
-			pathFixed /= pathFixedPart;
-			pathCurrent /= p;
+		// 2) cwd (или корень для абсолютных путей) без учёта регистра
+		std::string base;
+		std::string tail = rel;
+		if (!rel.empty() && rel[0] == '/') {
+			base = "/";
+			tail = rel.substr(1);
 		}
-		path = pathFixed;
+		if (resolveCaseInsensitivePath(base, tail, resolved)) {
+			path = std::filesystem::path(base.empty() ? resolved : base + resolved);
+		} else if (!(access & File::WRITE)) {
+			// файл не найден ни в одном регистре
+			return std::filesystem::path();
+		}
+		// WRITE: оставляем оригинальный путь — openFile создаст каталоги как есть
 	}
 #endif
 
@@ -215,9 +168,7 @@ File * StdLocalFileSystem::openFile(const Char *filename, Int access, size_t buf
 		return nullptr;
 	}
 
-	GXDIAG("openFile ENTER filename='%s' access=%d", filename ? filename : "(null)", access);
 	std::filesystem::path path = fixFilenameFromWindowsPath(filename, access);
-	GXDIAG("openFile fixName done -> '%s'", path.string().c_str());
 
 	if (path.empty()) {
 		return nullptr;
@@ -439,7 +390,7 @@ void StdLocalFileSystem::setAssetRootPath(const AsciiString& path)
 {
 	std::string p(path.str());
 	std::replace(p.begin(), p.end(), '\\', '/');
-	s_assetFallbackPath = std::filesystem::path(std::move(p));
-	DEBUG_LOG(("StdLocalFileSystem::setAssetRootPath - asset fallback path set to '%s'", s_assetFallbackPath.string().c_str()));
+	snprintf(s_assetFallbackPath, sizeof(s_assetFallbackPath), "%s", p.c_str());
+	DEBUG_LOG(("StdLocalFileSystem::setAssetRootPath - asset fallback path set to '%s'", s_assetFallbackPath));
 }
 #endif

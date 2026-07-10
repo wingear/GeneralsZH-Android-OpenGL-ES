@@ -298,19 +298,8 @@ public:
 	HRESULT STDMETHODCALLTYPE GetTexture(DWORD, IDirect3DBaseTexture8 **t) override { if (t) *t = nullptr; GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE GetTextureStageState(DWORD, D3DTEXTURESTAGESTATETYPE, DWORD *v) override { if (v) *v = 0; GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE SetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE type, DWORD value) override {
-		if (stage < 2 && (UINT)type < 33) {
+		if (stage < 2 && (UINT)type < 33)
 			m_tss[stage][type] = value;
-			// разовый лог каждой НОВОЙ операции комбайнера — карта реально используемых ops
-			if ((type == D3DTSS_COLOROP || type == D3DTSS_ALPHAOP) && value < 32) {
-				static uint32_t seenOps = 0;
-				if (!(seenOps & (1u << value))) {
-					seenOps |= (1u << value);
-					GXLOG("TSS op first use: %s=%lu (stage %lu)",
-					      type == D3DTSS_COLOROP ? "COLOROP" : "ALPHAOP",
-					      (unsigned long)value, (unsigned long)stage);
-				}
-			}
-		}
 		return D3D_OK;
 	}
 	HRESULT STDMETHODCALLTYPE ValidateDevice(DWORD *passes) override { if (passes) *passes = 1; GX_STUB(D3D_OK); }

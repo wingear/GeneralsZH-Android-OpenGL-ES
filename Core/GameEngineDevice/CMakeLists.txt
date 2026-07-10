@@ -290,6 +290,20 @@ if(SAGE_USE_OPENAL)
             )
             # выключает FFmpegAndroidStub в OpenALAudioManager/Cache
             target_compile_definitions(corei_gameenginedevice_public INTERFACE SAGE_HAS_FFMPEG)
+            # Видеоролики (.bik → binkvideo/binkaudio): FFmpegVideoPlayer вместо
+            # BinkVideoPlayer-стаба; RTS_HAS_FFMPEG переключает createVideoPlayer.
+            if(EXISTS "${SAGE_ANDROID_FFMPEG_PREFIX}/lib/libswscale.a")
+                target_sources(corei_gameenginedevice_private INTERFACE
+                    Include/VideoDevice/FFmpeg/FFmpegVideoPlayer.h
+                    Source/VideoDevice/FFmpeg/FFmpegVideoPlayer.cpp
+                )
+                # avutil повторно ПОСЛЕ swscale — порядок статической линковки
+                target_link_libraries(corei_gameenginedevice_private INTERFACE
+                    ${SAGE_ANDROID_FFMPEG_PREFIX}/lib/libswscale.a
+                    ${SAGE_ANDROID_FFMPEG_PREFIX}/lib/libavutil.a
+                )
+                target_compile_definitions(corei_gameenginedevice_public INTERFACE RTS_HAS_FFMPEG)
+            endif()
         elseif(ANDROID)
             target_sources(corei_gameenginedevice_private INTERFACE
                 Source/VideoDevice/FFmpeg/FFmpegFileStub.cpp
