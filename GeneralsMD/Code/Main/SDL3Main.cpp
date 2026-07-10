@@ -220,8 +220,15 @@ static void FilterSoftwareVulkanICDs()
  */
 static void FilterPipeWireOpenAL()
 {
-	// GeneralsX @bugfix Copilot 24/03/2026 PipeWire/OpenAL workaround is Linux-only; keep macOS CoreAudio backend selection untouched.
-	#if defined(__linux__)
+	// GX-GLES: __linux__ определён и на Android — десктопный список драйверов
+	// (pulse/alsa/oss/jack) оставлял openal-soft только null → ТИШИНА.
+	// Бандл-libopenal собран с OpenSL ES (проверено strings) — назначаем его.
+	#if defined(__ANDROID__)
+	if (!getenv("ALSOFT_DRIVERS")) {
+		setenv("ALSOFT_DRIVERS", "opensl", 1);
+		fprintf(stderr, "INFO: OpenAL: ALSOFT_DRIVERS=opensl (Android)\n");
+	}
+	#elif defined(__linux__)
 	// Crash: alcOpenDevice() hits 'movaps %xmm1,0x26260(%rbx)' — SSE movaps requires
 	// 16-byte alignment; a misaligned ALCdevice struct faults regardless of backend.
 	// Disabling CPU extensions forces openal-soft to use scalar code that has no
@@ -816,13 +823,13 @@ int main(int argc, char* argv[])
 				newArgv[n++] = xresVal;
 				newArgv[n++] = yresFlag;
 				newArgv[n++] = yresVal;
-				// GX-GLES: звук на порте не работает, а аудио-путь валит процесс
-				// (SIGABRT в RAMFile::openFromArchive при playSample3D после минут
-				// в меню). Глушим до отдельной аудио-вехи. Файл <files>/audio.txt
-				// с содержимым "on" вернёт звук для отладки.
+				// GX-GLES: звук по умолчанию ВКЛЮЧЁН (OpenSL-драйвер назначен в
+				// FilterPipeWireOpenAL). Файл <files>/audio.txt с содержимым "off"
+				// глушит его (-noaudio) — страховка от краша аудио-пути (#5,
+				// SIGABRT в RAMFile::openFromArchive при playSample3D).
 				{
 					static char noAudioFlag[] = "-noaudio";
-					bool audioOn = false;
+					bool audioOff = false;
 					const char *intBase2 = SDL_GetAndroidInternalStoragePath(); // SDL-owned
 					if (intBase2) {
 						char audioCfg[1024];
@@ -830,12 +837,12 @@ int main(int argc, char* argv[])
 						FILE *af = fopen(audioCfg, "r");
 						if (af) {
 							char buf[8] = {0};
-							if (fgets(buf, sizeof(buf), af) && strncmp(buf, "on", 2) == 0)
-								audioOn = true;
+							if (fgets(buf, sizeof(buf), af) && strncmp(buf, "off", 3) == 0)
+								audioOff = true;
 							fclose(af);
 						}
 					}
-					if (!audioOn && n < 62)
+					if (audioOff && n < 62)
 						newArgv[n++] = noAudioFlag;
 				}
 				newArgv[n] = nullptr;

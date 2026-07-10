@@ -1,5 +1,6 @@
 #include "d3d8_gles.h"
 #include <cmath>
+#include <ctime>
 
 // Статистика кадра (сбрасывает Present) — числовая диагностика «что рисуется».
 int g_gxDrawCalls = 0;
@@ -157,6 +158,7 @@ uniform ivec3 uAStage1;
 uniform int uAlphaFunc;   // 0=выкл, иначе D3DCMP 1..8
 uniform float uAlphaRef;
 uniform ivec2 uTCI;       // TEXCOORDINDEX стейджей 0/1: какой UV-набор сэмплит стейдж
+uniform vec4 uTFactor;    // D3DRS_TEXTUREFACTOR (аргумент D3DTA_TFACTOR)
 in vec4 vColor;
 in vec2 vUV0;
 in vec2 vUV1;
@@ -164,6 +166,7 @@ out vec4 fragColor;
 vec4 pick(int a, vec4 tex, vec4 cur, vec4 dif) {
 	if (a == 2) return tex;
 	if (a == 0) return dif;
+	if (a == 3) return uTFactor;
 	return cur;
 }
 vec4 stageOp(ivec3 cs, ivec3 as_, vec4 tex, vec4 cur, vec4 dif) {
@@ -273,6 +276,7 @@ bool GXDevice::gx_ensure_program()
 	m_locLightDir   = glGetUniformLocation(m_prog, "uLightDir");
 	m_locLightCol   = glGetUniformLocation(m_prog, "uLightCol");
 	m_locTCI        = glGetUniformLocation(m_prog, "uTCI");
+	m_locTFactor    = glGetUniformLocation(m_prog, "uTFactor");
 	glUseProgram(m_prog);
 	glUniform1i(m_locTex0, 0);
 	glUniform1i(m_locTex1, 1);
@@ -408,6 +412,10 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 	// (camera-space texgen, старшие биты) не поддержаны — маскируем индекс.
 	glUniform2i(m_locTCI, (GLint)(m_tss[0][D3DTSS_TEXCOORDINDEX] & 0xFFFF),
 	            (GLint)(m_tss[1][D3DTSS_TEXCOORDINDEX] & 0xFFFF));
+	const DWORD tf = m_rs[D3DRS_TEXTUREFACTOR];
+	glUniform4f(m_locTFactor,
+	            ((tf >> 16) & 0xFF) / 255.0f, ((tf >> 8) & 0xFF) / 255.0f,
+	            (tf & 0xFF) / 255.0f, ((tf >> 24) & 0xFF) / 255.0f);
 	return true;
 }
 
@@ -530,6 +538,48 @@ HRESULT GXDevice::SetRenderState(D3DRENDERSTATETYPE state, DWORD value)
 		// D3DCMP_* 1..8 → GL_NEVER..GL_ALWAYS (одинаковый порядок)
 		if (value >= 1 && value <= 8) glDepthFunc(GL_NEVER + (value - 1));
 		break;
+	case D3DRS_COLORWRITEENABLE: {
+		// Теневые объёмы пишут ТОЛЬКО в стенсил (value=0) — без этого они
+		// рисуются чёрными ящиками в цветовой буфер.
+		const GLboolean r = (value & 0x1) ? GL_TRUE : GL_FALSE;   // D3DCOLORWRITEENABLE_RED
+		const GLboolean g = (value & 0x2) ? GL_TRUE : GL_FALSE;
+		const GLboolean b = (value & 0x4) ? GL_TRUE : GL_FALSE;
+		const GLboolean a = (value & 0x8) ? GL_TRUE : GL_FALSE;
+		glColorMask(r, g, b, a);
+		break;
+	}
+	case D3DRS_STENCILENABLE:
+		value ? glEnable(GL_STENCIL_TEST) : glDisable(GL_STENCIL_TEST);
+		break;
+	case D3DRS_STENCILFAIL:
+	case D3DRS_STENCILZFAIL:
+	case D3DRS_STENCILPASS: {
+		auto sop = [](DWORD v) -> GLenum {
+			switch (v) {
+			case D3DSTENCILOP_ZERO:    return GL_ZERO;
+			case D3DSTENCILOP_REPLACE: return GL_REPLACE;
+			case D3DSTENCILOP_INCRSAT: return GL_INCR;
+			case D3DSTENCILOP_DECRSAT: return GL_DECR;
+			case D3DSTENCILOP_INVERT:  return GL_INVERT;
+			case D3DSTENCILOP_INCR:    return GL_INCR_WRAP;
+			case D3DSTENCILOP_DECR:    return GL_DECR_WRAP;
+			default:                   return GL_KEEP;
+			}
+		};
+		glStencilOp(sop(m_rs[D3DRS_STENCILFAIL]), sop(m_rs[D3DRS_STENCILZFAIL]), sop(m_rs[D3DRS_STENCILPASS]));
+		break;
+	}
+	case D3DRS_STENCILFUNC:
+	case D3DRS_STENCILREF:
+	case D3DRS_STENCILMASK: {
+		const DWORD fn = m_rs[D3DRS_STENCILFUNC];
+		glStencilFunc((fn >= 1 && fn <= 8) ? GL_NEVER + (fn - 1) : GL_ALWAYS,
+		              (GLint)m_rs[D3DRS_STENCILREF], m_rs[D3DRS_STENCILMASK] ? m_rs[D3DRS_STENCILMASK] : 0xFFFFFFFFu);
+		break;
+	}
+	case D3DRS_STENCILWRITEMASK:
+		glStencilMask(value);
+		break;
 	case D3DRS_CULLMODE:
 		if (value == D3DCULL_NONE) {
 			glDisable(GL_CULL_FACE);
@@ -561,6 +611,98 @@ HRESULT GXDevice::GetRenderState(D3DRENDERSTATETYPE state, DWORD *value)
 	if (!value) return D3DERR_INVALIDCALL;
 	*value = ((UINT)state < 256) ? m_rs[state] : 0;
 	return D3D_OK;
+}
+
+/*****************************************************************************
+ * FPS-оверлей: реальный презентационный FPS семисегментными цифрами
+ * вверху по центру. Рисуется нашим же шейдером (RHW-путь), состояния GL
+ * восстанавливаются из m_rs — кэш DX8Wrapper не рассинхронизируется.
+ */
+
+void GXDevice::gx_draw_fps_overlay()
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	const double now = (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+	++m_fpsFrames;
+	if (m_fpsWindowStart == 0.0)
+		m_fpsWindowStart = now;
+	if (now - m_fpsWindowStart >= 0.5) {
+		m_fpsValue = (int)((double)m_fpsFrames / (now - m_fpsWindowStart) + 0.5);
+		m_fpsFrames = 0;
+		m_fpsWindowStart = now;
+	}
+	if (!m_prog)
+		return;   // шейдера ещё нет — нечем рисовать (первые кадры)
+
+	// --- геометрия цифр: 7-сегментный знакогенератор ---
+	static const uint8_t segMask[10] = {0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F};
+	const float DW = 22.0f, DH = 38.0f, TH = 5.0f, GAP = 8.0f, TOP = 10.0f;
+	char text[8];
+	snprintf(text, sizeof(text), "%d", m_fpsValue > 999 ? 999 : m_fpsValue);
+	const int nDigits = (int)strlen(text);
+	const float totalW = nDigits * DW + (nDigits - 1) * GAP;
+	float x0 = ((float)m_width - totalW) * 0.5f;
+
+	float verts[16 * 7 * 12];   // до 16 цифр * 7 сегментов * 2 треугольника
+	int nv = 0;
+	auto quad = [&](float x, float y, float w, float h) {
+		const float x1 = x + w, y1 = y + h;
+		const float q[12] = {x, y, x1, y, x1, y1, x, y, x1, y1, x, y1};
+		memcpy(verts + nv, q, sizeof(q));
+		nv += 12;
+	};
+	for (int i = 0; i < nDigits; ++i) {
+		const int d = text[i] - '0';
+		if (d < 0 || d > 9) continue;
+		const uint8_t m = segMask[d];
+		const float x = x0 + i * (DW + GAP), y = TOP;
+		const float half = (DH - TH) / 2.0f;
+		if (m & 0x01) quad(x + TH, y, DW - 2 * TH, TH);                        // A верх
+		if (m & 0x02) quad(x + DW - TH, y + TH * 0.5f, TH, half);              // B прав.верх
+		if (m & 0x04) quad(x + DW - TH, y + DH / 2, TH, half);                 // C прав.низ
+		if (m & 0x08) quad(x + TH, y + DH - TH, DW - 2 * TH, TH);              // D низ
+		if (m & 0x10) quad(x, y + DH / 2, TH, half);                           // E лев.низ
+		if (m & 0x20) quad(x, y + TH * 0.5f, TH, half);                        // F лев.верх
+		if (m & 0x40) quad(x + TH, y + (DH - TH) / 2, DW - 2 * TH, TH);        // G середина
+	}
+	if (nv == 0)
+		return;
+
+	// --- состояние GL под оверлей ---
+	glUseProgram(m_prog);
+	glDisable(GL_DEPTH_TEST);
+	glDisable(GL_BLEND);
+	glDisable(GL_CULL_FACE);
+	glDisable(GL_STENCIL_TEST);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	glDepthMask(GL_FALSE);
+	glViewport(0, 0, (GLsizei)m_width, (GLsizei)m_height);
+	glUniform1i(m_locRhw, 1);
+	glUniform2f(m_locScreen, (float)m_width, (float)m_height);
+	glUniform1f(m_locFlipY, 1.0f);
+	glUniform1i(m_locLighting, 0);
+	glUniform1i(m_locAlphaFunc, 0);
+	glUniform3i(m_locCStage[0], 1, 2, 1);   // DISABLE: fragColor = vColor
+	glUniform3i(m_locCStage[1], 1, 2, 1);
+	glBindBuffer(GL_ARRAY_BUFFER, m_scratchVBO);
+	glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * sizeof(float)), verts, GL_STREAM_DRAW);
+	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, nullptr);
+	glEnableVertexAttribArray(0);
+	glDisableVertexAttribArray(1);
+	glDisableVertexAttribArray(2);
+	glDisableVertexAttribArray(3);
+	glDisableVertexAttribArray(4);
+	glVertexAttrib4f(2, 0.0f, 1.0f, 0.2f, 1.0f);   // зелёный (симметричен .bgra)
+	glDrawArrays(GL_TRIANGLES, 0, nv / 2);
+
+	// --- восстановить состояния по последним значениям движка ---
+	SetRenderState(D3DRS_ZENABLE, m_rs[D3DRS_ZENABLE]);
+	SetRenderState(D3DRS_ZWRITEENABLE, m_rs[D3DRS_ZWRITEENABLE]);
+	SetRenderState(D3DRS_ALPHABLENDENABLE, m_rs[D3DRS_ALPHABLENDENABLE]);
+	if (m_rs[D3DRS_CULLMODE]) SetRenderState(D3DRS_CULLMODE, m_rs[D3DRS_CULLMODE]);
+	SetRenderState(D3DRS_STENCILENABLE, m_rs[D3DRS_STENCILENABLE]);
+	SetRenderState(D3DRS_COLORWRITEENABLE, m_rs[D3DRS_COLORWRITEENABLE]);
 }
 
 /*****************************************************************************

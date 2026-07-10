@@ -19,6 +19,15 @@ GXDevice::GXDevice(SDL_Window *win, SDL_GLContext ctx, const D3DPRESENT_PARAMETE
 	memset(&m_world, 0, sizeof(m_world)); m_world._11 = m_world._22 = m_world._33 = m_world._44 = 1.0f;
 	m_view = m_world;
 	m_proj = m_world;
+	// Дефолты renderstates, которые читаются комбинированно (стенсил/маски)
+	m_rs[D3DRS_STENCILFUNC] = D3DCMP_ALWAYS;
+	m_rs[D3DRS_STENCILMASK] = 0xFFFFFFFFu;
+	m_rs[D3DRS_STENCILWRITEMASK] = 0xFFFFFFFFu;
+	m_rs[D3DRS_STENCILFAIL] = D3DSTENCILOP_KEEP;
+	m_rs[D3DRS_STENCILZFAIL] = D3DSTENCILOP_KEEP;
+	m_rs[D3DRS_STENCILPASS] = D3DSTENCILOP_KEEP;
+	m_rs[D3DRS_COLORWRITEENABLE] = 0xF;
+	m_rs[D3DRS_TEXTUREFACTOR] = 0xFFFFFFFFu;
 	// Дефолты texture stage states (D3D8): стейдж 0 модулирует текстуру с diffuse,
 	// стейджи выше — выключены; адресация WRAP, фильтры LINEAR.
 	for (int st = 0; st < 2; ++st) {
@@ -60,6 +69,7 @@ extern int g_gxDrawCalls, g_gxTexturedDraws;   // статистика кадр�
 HRESULT GXDevice::Present(const RECT *, const RECT *, HWND, const RGNDATA *)
 {
 	static int frames = 0;
+	gx_draw_fps_overlay();
 	SDL_GL_SwapWindow(m_win);
 	if (++frames == 1 || frames % 300 == 0)
 		GXLOG("Present frame=%d draws=%d textured=%d", frames, g_gxDrawCalls, g_gxTexturedDraws);
