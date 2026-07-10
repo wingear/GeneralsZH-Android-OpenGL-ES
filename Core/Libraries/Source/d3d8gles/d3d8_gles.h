@@ -81,9 +81,14 @@ public:
 	HRESULT STDMETHODCALLTYPE UnlockRect(UINT level) override;
 	HRESULT STDMETHODCALLTYPE AddDirtyRect(const RECT *) override { return D3D_OK; }
 
+	void gx_upload_level(UINT level);   // конверсия m_bits уровня → glTexImage2D
+	GLuint gx_gl() const { return m_gl; }
+
 private:
 	std::atomic<LONG> m_ref{1};
 	std::vector<GXSurface *> m_levels;
+	GLuint m_gl = 0;
+	uint32_t m_dirtyMask = 0;   // уровни, не выгруженные из-за чужого потока (флаш на bind в G2)
 };
 
 /*****************************************************************************
@@ -108,7 +113,7 @@ public:
 		*data = m_data.data() + offset;
 		return D3D_OK;
 	}
-	HRESULT STDMETHODCALLTYPE Unlock() override { return D3D_OK; }   // G1: выгрузка в GL-буфер
+	HRESULT STDMETHODCALLTYPE Unlock() override;
 	HRESULT STDMETHODCALLTYPE GetDesc(D3DVERTEXBUFFER_DESC *desc) override {
 		if (!desc) return D3DERR_INVALIDCALL;
 		desc->Format = D3DFMT_VERTEXDATA; desc->Type = D3DRTYPE_VERTEXBUFFER;
@@ -118,9 +123,12 @@ public:
 
 	std::vector<uint8_t> m_data;   // системная память под Lock
 
+	GLuint gx_gl() const { return m_gl; }
+
 private:
 	std::atomic<LONG> m_ref{1};
 	DWORD m_usage; DWORD m_fvf; D3DPOOL m_pool;
+	GLuint m_gl = 0;
 };
 
 class GXIndexBuffer final : public IDirect3DIndexBuffer8 {
@@ -142,7 +150,7 @@ public:
 		*data = m_data.data() + offset;
 		return D3D_OK;
 	}
-	HRESULT STDMETHODCALLTYPE Unlock() override { return D3D_OK; }   // G1: выгрузка в GL-буфер
+	HRESULT STDMETHODCALLTYPE Unlock() override;
 	HRESULT STDMETHODCALLTYPE GetDesc(D3DINDEXBUFFER_DESC *desc) override {
 		if (!desc) return D3DERR_INVALIDCALL;
 		desc->Format = m_format; desc->Type = D3DRTYPE_INDEXBUFFER;
@@ -152,9 +160,12 @@ public:
 
 	std::vector<uint8_t> m_data;   // системная память под Lock
 
+	GLuint gx_gl() const { return m_gl; }
+
 private:
 	std::atomic<LONG> m_ref{1};
 	DWORD m_usage; D3DFORMAT m_format; D3DPOOL m_pool;
+	GLuint m_gl = 0;
 };
 
 /*****************************************************************************

@@ -33,8 +33,26 @@ HRESULT GXDirect3D8::EnumAdapterModes(UINT a, UINT, D3DDISPLAYMODE *m)
 
 HRESULT GXDirect3D8::CheckDeviceFormat(UINT, D3DDEVTYPE, D3DFORMAT, DWORD usage, D3DRESOURCETYPE, D3DFORMAT fmt)
 {
-	GXLOG("CheckDeviceFormat usage=0x%lx fmt=%d", (unsigned long)usage, (int)fmt);  // копит таблицу для G1
-	return D3D_OK;  // G0: разрешаем всё; G1 сузит по реальной таблице форматов
+	// G1: честная таблица — только то, что GL-путь реально умеет (DXT — CPU-декод,
+	// у Mali нет s3tc). Таблица запросов движка снята с устройства 2026-07-10.
+	bool ok = false;
+	if (usage & D3DUSAGE_DEPTHSTENCIL) {
+		ok = (fmt == D3DFMT_D24S8 || fmt == D3DFMT_D16);
+	} else if (usage & D3DUSAGE_RENDERTARGET) {
+		ok = (fmt == D3DFMT_A8R8G8B8 || fmt == D3DFMT_X8R8G8B8 || fmt == D3DFMT_R5G6B5);
+	} else {
+		switch (fmt) {
+		case D3DFMT_A8R8G8B8: case D3DFMT_X8R8G8B8: case D3DFMT_R5G6B5:
+		case D3DFMT_A1R5G5B5: case D3DFMT_A4R4G4B4:
+		case D3DFMT_L8: case D3DFMT_A8:
+		case D3DFMT_DXT1: case D3DFMT_DXT2: case D3DFMT_DXT3:
+		case D3DFMT_DXT4: case D3DFMT_DXT5:
+			ok = true; break;
+		default:
+			break;
+		}
+	}
+	return ok ? D3D_OK : D3DERR_NOTAVAILABLE;
 }
 
 void gx_fill_caps(D3DCAPS8 *caps)
@@ -46,8 +64,10 @@ void gx_fill_caps(D3DCAPS8 *caps)
 	caps->MaxTextureBlendStages  = 4;
 	caps->MaxStreams = 4;
 	caps->MaxActiveLights = 8;
-	caps->VertexShaderVersion = D3DVS_VERSION(1, 1);
-	caps->PixelShaderVersion  = D3DPS_VERSION(1, 1);
+	// Шейдерные версии 0: форсим fixed-function пути движка (у W3DShaderManager/
+	// W3DWater есть fallback для GeForce2-класса) — ровно то, что реализует бэкенд.
+	caps->VertexShaderVersion = D3DVS_VERSION(0, 0);
+	caps->PixelShaderVersion  = D3DPS_VERSION(0, 0);
 	caps->DevCaps = D3DDEVCAPS_HWTRANSFORMANDLIGHT | D3DDEVCAPS_HWRASTERIZATION;
 	caps->TextureCaps = D3DPTEXTURECAPS_MIPMAP | D3DPTEXTURECAPS_ALPHA | D3DPTEXTURECAPS_CUBEMAP;
 	caps->RasterCaps  = D3DPRASTERCAPS_FOGVERTEX | D3DPRASTERCAPS_FOGTABLE | D3DPRASTERCAPS_ZBIAS;

@@ -3,6 +3,7 @@ add_library(d3d8_gles SHARED
     d3d8_gles_main.cpp
     d3d8_gles_device.cpp
     d3d8_gles_resources.cpp
+    gx_format.cpp
 )
 # BEFORE: корневой CMake глобально добавляет CompatLib/Include, где свой windows.h;
 # нам нужен DXVK native-шим (тот же, из которого движок берёт d3d8.h — ABI).
