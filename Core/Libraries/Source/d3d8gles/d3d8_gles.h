@@ -266,7 +266,15 @@ public:
 	HRESULT STDMETHODCALLTYPE GetClipStatus(D3DCLIPSTATUS8 *cs) override { if (cs) memset(cs, 0, sizeof(*cs)); GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE GetTexture(DWORD, IDirect3DBaseTexture8 **t) override { if (t) *t = nullptr; GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE GetTextureStageState(DWORD, D3DTEXTURESTAGESTATETYPE, DWORD *v) override { if (v) *v = 0; GX_STUB(D3D_OK); }
-	HRESULT STDMETHODCALLTYPE SetTextureStageState(DWORD, D3DTEXTURESTAGESTATETYPE, DWORD) override { GX_STUB(D3D_OK); }
+	// G3-разведка: копим уникальные (stage,state,value) — реальное подмножество для шейдер-вариантов.
+	HRESULT STDMETHODCALLTYPE SetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE type, DWORD value) override {
+		static uint8_t seen[4][64][2] = {};   // stage x state x (value-хэш неточный: логируем первые смены)
+		if (stage < 4 && (UINT)type < 64 && seen[stage][type][0] < 3) {
+			++seen[stage][type][0];
+			GXLOG("TSS stage=%lu state=%u value=%lu", (unsigned long)stage, (UINT)type, (unsigned long)value);
+		}
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE ValidateDevice(DWORD *passes) override { if (passes) *passes = 1; GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE GetInfo(DWORD, void *, DWORD) override { GX_STUB(S_FALSE); }
 	HRESULT STDMETHODCALLTYPE SetPaletteEntries(UINT, const PALETTEENTRY *) override { GX_STUB(D3D_OK); }
