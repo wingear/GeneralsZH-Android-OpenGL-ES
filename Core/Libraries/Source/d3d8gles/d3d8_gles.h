@@ -248,12 +248,37 @@ public:
 		if (vp) { vp->X = 0; vp->Y = 0; vp->Width = m_width; vp->Height = m_height; vp->MinZ = 0.0f; vp->MaxZ = 1.0f; }
 		GX_STUB(D3D_OK);
 	}
-	HRESULT STDMETHODCALLTYPE SetMaterial(const D3DMATERIAL8 *) override { GX_STUB(D3D_OK); }
-	HRESULT STDMETHODCALLTYPE GetMaterial(D3DMATERIAL8 *m) override { if (m) memset(m, 0, sizeof(*m)); GX_STUB(D3D_OK); }
-	HRESULT STDMETHODCALLTYPE SetLight(DWORD, const D3DLIGHT8 *) override { GX_STUB(D3D_OK); }
-	HRESULT STDMETHODCALLTYPE GetLight(DWORD, D3DLIGHT8 *l) override { if (l) memset(l, 0, sizeof(*l)); GX_STUB(D3D_OK); }
-	HRESULT STDMETHODCALLTYPE LightEnable(DWORD, WINBOOL) override { GX_STUB(D3D_OK); }
-	HRESULT STDMETHODCALLTYPE GetLightEnable(DWORD, WINBOOL *e) override { if (e) *e = FALSE; GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE SetMaterial(const D3DMATERIAL8 *m) override {
+		if (!m) return D3DERR_INVALIDCALL;
+		m_material = *m;
+		return D3D_OK;
+	}
+	HRESULT STDMETHODCALLTYPE GetMaterial(D3DMATERIAL8 *m) override {
+		if (!m) return D3DERR_INVALIDCALL;
+		*m = m_material;
+		return D3D_OK;
+	}
+	HRESULT STDMETHODCALLTYPE SetLight(DWORD idx, const D3DLIGHT8 *l) override {
+		if (!l) return D3DERR_INVALIDCALL;
+		if (idx < 4) m_lights[idx] = *l;
+		return D3D_OK;
+	}
+	HRESULT STDMETHODCALLTYPE GetLight(DWORD idx, D3DLIGHT8 *l) override {
+		if (!l) return D3DERR_INVALIDCALL;
+		if (idx < 4) *l = m_lights[idx]; else memset(l, 0, sizeof(*l));
+		return D3D_OK;
+	}
+	HRESULT STDMETHODCALLTYPE LightEnable(DWORD idx, WINBOOL enable) override {
+		if (idx < 4) {
+			if (enable) m_lightMask |= (1u << idx); else m_lightMask &= ~(1u << idx);
+		}
+		return D3D_OK;
+	}
+	HRESULT STDMETHODCALLTYPE GetLightEnable(DWORD idx, WINBOOL *e) override {
+		if (!e) return D3DERR_INVALIDCALL;
+		*e = (idx < 4 && (m_lightMask & (1u << idx))) ? TRUE : FALSE;
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE SetClipPlane(DWORD, const float *) override { GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE GetClipPlane(DWORD, float *p) override { if (p) memset(p, 0, sizeof(float) * 4); GX_STUB(D3D_OK); }
 	HRESULT STDMETHODCALLTYPE BeginStateBlock() override { GX_STUB(D3D_OK); }
@@ -319,6 +344,9 @@ private:
 	GXTexture *m_tex[2] = {nullptr, nullptr};
 	DWORD m_rs[256] = {};        // последнее значение каждого renderstate (Get + отложенная семантика G3)
 	DWORD m_tss[2][33] = {};     // texture stage states (дефолты D3D8 — в конструкторе)
+	D3DMATERIAL8 m_material = {};
+	D3DLIGHT8 m_lights[4] = {};
+	uint32_t m_lightMask = 0;
 	// --- render-to-texture ---
 	GLuint m_curFbo = 0;        // 0 = default framebuffer
 	UINT m_rtWidth = 0, m_rtHeight = 0;   // размер текущего таргета (для viewport-флипа)
@@ -328,6 +356,8 @@ private:
 	GLint m_locTex0 = -1, m_locTex1 = -1, m_locTex0Bound = -1, m_locTex1Bound = -1;
 	GLint m_locCStage[2] = {-1, -1}, m_locAStage[2] = {-1, -1};
 	GLint m_locAlphaFunc = -1, m_locAlphaRef = -1;
+	GLint m_locWorld = -1, m_locLighting = -1, m_locBaseCol = -1, m_locMatDiffuse = -1;
+	GLint m_locUseVtxDif = -1, m_locNumLights = -1, m_locLightDir = -1, m_locLightCol = -1;
 	GLuint m_scratchVBO = 0, m_scratchIBO = 0;   // для Draw*UP
 };
 

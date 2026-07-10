@@ -1,4 +1,5 @@
 #include "d3d8_gles.h"
+#include <cmath>
 
 // Статистика кадра (сбрасывает Present) — числовая диагностика «что рисуется».
 int g_gxDrawCalls = 0;
@@ -17,6 +18,7 @@ struct GXFvfLayout {
 	UINT stride = 0;
 	bool rhw = false;
 	int posOffset = -1;     // всегда 0
+	int normalOffset = -1;
 	int diffuseOffset = -1;
 	int uv0Offset = -1;
 	int uv0Size = 2;        // компонент float
@@ -33,7 +35,7 @@ GXFvfLayout gx_parse_fvf(DWORD fvf)
 	if (posMask == D3DFVF_XYZRHW) { L.rhw = true; off += 16; }
 	else if (posMask == D3DFVF_XYZB4) { off += 12 + 16; }   // skinning-веса пропускаем
 	else { off += 12; }                                      // XYZ (и прочие как минимум)
-	if (fvf & D3DFVF_NORMAL) { off += 12; }                  // нормали — G3 (свет)
+	if (fvf & D3DFVF_NORMAL) { L.normalOffset = (int)off; off += 12; }
 	if (fvf & D3DFVF_PSIZE) { off += 4; }
 	if (fvf & D3DFVF_DIFFUSE) { L.diffuseOffset = (int)off; off += 4; }
 	if (fvf & D3DFVF_SPECULAR) { off += 4; }
@@ -92,13 +94,24 @@ void gx_mat_mul(const float *A, const float *B, float out[16])
 
 const char *GX_VS = R"(#version 300 es
 layout(location=0) in vec4 aPos;
+layout(location=1) in vec3 aNormal;
 layout(location=2) in vec4 aColor;
 layout(location=3) in vec2 aUV0;
 layout(location=4) in vec2 aUV1;
 uniform mat4 uMVP;
+uniform mat4 uWorld;
 uniform bool uRhw;
 uniform vec2 uScreen;
 uniform float uFlipY;   // -1 при рендере в FBO: строка 0 текстуры = верх (D3D-сэмплинг)
+// Вершинный свет (D3D fixed-function, directional): uBaseCol = emissive +
+// ambient-слагаемые (CPU); материальный diffuse — из вершины или uMatDiffuse.
+uniform bool uLighting;
+uniform vec3 uBaseCol;
+uniform vec4 uMatDiffuse;
+uniform bool uUseVtxDif;
+uniform int uNumLights;
+uniform vec3 uLightDir[3];
+uniform vec3 uLightCol[3];
 out vec4 vColor;
 out vec2 vUV0;
 out vec2 vUV1;
@@ -112,7 +125,17 @@ void main() {
 		gl_Position = uMVP * vec4(aPos.xyz, 1.0);
 	}
 	gl_Position.y *= uFlipY;
-	vColor = aColor.bgra;   // D3DCOLOR в памяти: B,G,R,A
+	vec4 dif = aColor.bgra;   // D3DCOLOR в памяти: B,G,R,A
+	if (uLighting) {
+		if (!uUseVtxDif) dif = uMatDiffuse;
+		vec3 n = normalize(mat3(uWorld) * aNormal);
+		vec3 c = uBaseCol;
+		for (int i = 0; i < uNumLights; ++i)
+			c += uLightCol[i] * max(dot(n, -uLightDir[i]), 0.0) * dif.rgb;
+		vColor = vec4(clamp(c, 0.0, 1.0), dif.a);
+	} else {
+		vColor = dif;
+	}
 	vUV0 = aUV0;
 	vUV1 = aUV1;
 }
@@ -240,6 +263,14 @@ bool GXDevice::gx_ensure_program()
 	m_locAStage[1] = glGetUniformLocation(m_prog, "uAStage1");
 	m_locAlphaFunc = glGetUniformLocation(m_prog, "uAlphaFunc");
 	m_locAlphaRef  = glGetUniformLocation(m_prog, "uAlphaRef");
+	m_locWorld      = glGetUniformLocation(m_prog, "uWorld");
+	m_locLighting   = glGetUniformLocation(m_prog, "uLighting");
+	m_locBaseCol    = glGetUniformLocation(m_prog, "uBaseCol");
+	m_locMatDiffuse = glGetUniformLocation(m_prog, "uMatDiffuse");
+	m_locUseVtxDif  = glGetUniformLocation(m_prog, "uUseVtxDif");
+	m_locNumLights  = glGetUniformLocation(m_prog, "uNumLights");
+	m_locLightDir   = glGetUniformLocation(m_prog, "uLightDir");
+	m_locLightCol   = glGetUniformLocation(m_prog, "uLightCol");
 	glUseProgram(m_prog);
 	glUniform1i(m_locTex0, 0);
 	glUniform1i(m_locTex1, 1);
@@ -283,6 +314,51 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 	}
 	++g_gxDrawCalls;
 	if (m_tex[0]) ++g_gxTexturedDraws;
+
+	// Вершинный свет (directional-подмножество D3D fixed-function)
+	const bool lighting = m_rs[D3DRS_LIGHTING] && !L.rhw && L.normalOffset >= 0;
+	glUniform1i(m_locLighting, lighting ? 1 : 0);
+	if (lighting) {
+		glUniformMatrix4fv(m_locWorld, 1, GL_FALSE, &m_world._11);
+		glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, (GLsizei)effStride, vertexBase + L.normalOffset);
+		glEnableVertexAttribArray(1);
+		// база: emissive + глобальный ambient*mat.Ambient + Σ light.Ambient*mat.Ambient
+		const DWORD ambRS = m_rs[D3DRS_AMBIENT];
+		float ar = ((ambRS >> 16) & 0xFF) / 255.0f, ag = ((ambRS >> 8) & 0xFF) / 255.0f, ab = (ambRS & 0xFF) / 255.0f;
+		float base[3] = {
+			m_material.Emissive.r + ar * m_material.Ambient.r,
+			m_material.Emissive.g + ag * m_material.Ambient.g,
+			m_material.Emissive.b + ab * m_material.Ambient.b,
+		};
+		float dirs[9] = {}, cols[9] = {};
+		int n = 0;
+		for (int i = 0; i < 4 && n < 3; ++i) {
+			if (!(m_lightMask & (1u << i))) continue;
+			const D3DLIGHT8 &lt = m_lights[i];
+			base[0] += lt.Ambient.r * m_material.Ambient.r;
+			base[1] += lt.Ambient.g * m_material.Ambient.g;
+			base[2] += lt.Ambient.b * m_material.Ambient.b;
+			if (lt.Type != D3DLIGHT_DIRECTIONAL) continue;   // point/spot — позже (G4)
+			const float len = sqrtf(lt.Direction.x * lt.Direction.x + lt.Direction.y * lt.Direction.y + lt.Direction.z * lt.Direction.z);
+			const float inv = len > 0.0f ? 1.0f / len : 0.0f;
+			dirs[n * 3 + 0] = lt.Direction.x * inv;
+			dirs[n * 3 + 1] = lt.Direction.y * inv;
+			dirs[n * 3 + 2] = lt.Direction.z * inv;
+			cols[n * 3 + 0] = lt.Diffuse.r;
+			cols[n * 3 + 1] = lt.Diffuse.g;
+			cols[n * 3 + 2] = lt.Diffuse.b;
+			++n;
+		}
+		glUniform3fv(m_locBaseCol, 1, base);
+		glUniform1i(m_locNumLights, n);
+		glUniform3fv(m_locLightDir, 3, dirs);
+		glUniform3fv(m_locLightCol, 3, cols);
+		glUniform4f(m_locMatDiffuse, m_material.Diffuse.r, m_material.Diffuse.g, m_material.Diffuse.b, m_material.Diffuse.a);
+		// D3D-дефолты COLORVERTEX=TRUE, DIFFUSEMATERIALSOURCE=COLOR1: вершинный diffuse, если он есть в FVF
+		glUniform1i(m_locUseVtxDif, (L.diffuseOffset >= 0) ? 1 : 0);
+	} else {
+		glDisableVertexAttribArray(1);
+	}
 
 	// UV-атрибуты
 	if (L.uv0Offset >= 0) {
