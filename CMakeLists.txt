@@ -83,6 +83,11 @@ if(SAGE_USE_SDL3)
     include(cmake/sdl3.cmake)
 endif()
 
+# GX-GLES: drop-in D3D8→GLES3 рендер-бэкенд (после sdl3.cmake — нужен таргет SDL3::SDL3)
+if(ANDROID)
+    add_subdirectory(Core/Libraries/Source/d3d8gles)
+endif()
+
 # Define a dummy stlport target when not on VC6.
 if (IS_VS6_BUILD)
     include(cmake/stlport.cmake)

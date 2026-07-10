@@ -1,0 +1,279 @@
+#pragma once
+// libd3d8_gles: drop-in подмножество Direct3D 8 поверх OpenGL ES 3.0.
+// ВАЖНО: те же заголовки, что у движка (ABI!) — include/native{,/windows,/directx}
+// из references/fbraz3-dxvk; пути даёт CMake. Никаких настоящих windows.h.
+#include <windows.h>   // native-шим DXVK
+#include <d3d8.h>
+#include <SDL3/SDL.h>
+#include <GLES3/gl3.h>
+#include <atomic>
+#include <cstring>
+#include <vector>
+#include "gx_log.h"
+
+class GXDevice;
+class GXSurface;
+
+// Общая реализация IUnknown: интрузивный счётчик, delete при 0.
+// QueryInterface без разбора IID — движок запрашивает только сам интерфейс.
+#define GX_IUNKNOWN_IMPL \
+	HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **out) override { \
+		if (!out) return D3DERR_INVALIDCALL; *out = this; AddRef(); return S_OK; } \
+	ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)++m_ref; } \
+	ULONG STDMETHODCALLTYPE Release() override { \
+		LONG r = --m_ref; if (r == 0) delete this; return (ULONG)r; }
+
+// Заполнение возможностей "устройства" — общая точка для IDirect3D8::GetDeviceCaps
+// и IDirect3DDevice8::GetDeviceCaps (движок читает оба пути).
+void gx_fill_caps(D3DCAPS8 *caps);
+
+/*****************************************************************************
+ * GXSurface — системная память + Desc; GL-сторона появляется в G1.
+ */
+class GXSurface final : public IDirect3DSurface8 {
+public:
+	GXSurface(UINT width, UINT height, D3DFORMAT format);
+
+	GX_IUNKNOWN_IMPL
+	HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice8 **dev) override { if (dev) *dev = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, const void *, DWORD, DWORD) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, void *, DWORD *) override { GX_STUB(D3DERR_NOTFOUND); }
+	HRESULT STDMETHODCALLTYPE FreePrivateData(REFGUID) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetContainer(REFIID, void **container) override { if (container) *container = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE GetDesc(D3DSURFACE_DESC *desc) override;
+	HRESULT STDMETHODCALLTYPE LockRect(D3DLOCKED_RECT *, const RECT *, DWORD) override;
+	HRESULT STDMETHODCALLTYPE UnlockRect() override;
+
+	D3DSURFACE_DESC m_desc = {};
+	std::vector<uint8_t> m_bits;   // системная память под LockRect (G1)
+
+private:
+	std::atomic<LONG> m_ref{1};
+};
+
+/*****************************************************************************
+ * GXTexture — заглушка до G1.
+ */
+class GXTexture final : public IDirect3DTexture8 {
+public:
+	GX_IUNKNOWN_IMPL
+	// IDirect3DResource8
+	HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice8 **dev) override { if (dev) *dev = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, const void *, DWORD, DWORD) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, void *, DWORD *) override { GX_STUB(D3DERR_NOTFOUND); }
+	HRESULT STDMETHODCALLTYPE FreePrivateData(REFGUID) override { GX_STUB(D3D_OK); }
+	DWORD   STDMETHODCALLTYPE SetPriority(DWORD) override { GX_STUB(0); }
+	DWORD   STDMETHODCALLTYPE GetPriority() override { GX_STUB(0); }
+	void    STDMETHODCALLTYPE PreLoad() override { GX_STUB_VOID(); }
+	D3DRESOURCETYPE STDMETHODCALLTYPE GetType() override { return D3DRTYPE_TEXTURE; }
+	// IDirect3DBaseTexture8
+	DWORD STDMETHODCALLTYPE SetLOD(DWORD) override { GX_STUB(0); }
+	DWORD STDMETHODCALLTYPE GetLOD() override { GX_STUB(0); }
+	DWORD STDMETHODCALLTYPE GetLevelCount() override { GX_STUB(1); }
+	// IDirect3DTexture8
+	HRESULT STDMETHODCALLTYPE GetLevelDesc(UINT, D3DSURFACE_DESC *desc) override { if (desc) memset(desc, 0, sizeof(*desc)); GX_STUB(D3DERR_INVALIDCALL); }
+	HRESULT STDMETHODCALLTYPE GetSurfaceLevel(UINT, IDirect3DSurface8 **surf) override { if (surf) *surf = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE LockRect(UINT, D3DLOCKED_RECT *lr, const RECT *, DWORD) override { if (lr) { lr->Pitch = 0; lr->pBits = nullptr; } GX_STUB(D3DERR_INVALIDCALL); }
+	HRESULT STDMETHODCALLTYPE UnlockRect(UINT) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE AddDirtyRect(const RECT *) override { GX_STUB(D3D_OK); }
+
+private:
+	std::atomic<LONG> m_ref{1};
+};
+
+/*****************************************************************************
+ * GXVertexBuffer / GXIndexBuffer — заглушки до G1.
+ */
+class GXVertexBuffer final : public IDirect3DVertexBuffer8 {
+public:
+	GX_IUNKNOWN_IMPL
+	HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice8 **dev) override { if (dev) *dev = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, const void *, DWORD, DWORD) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, void *, DWORD *) override { GX_STUB(D3DERR_NOTFOUND); }
+	HRESULT STDMETHODCALLTYPE FreePrivateData(REFGUID) override { GX_STUB(D3D_OK); }
+	DWORD   STDMETHODCALLTYPE SetPriority(DWORD) override { GX_STUB(0); }
+	DWORD   STDMETHODCALLTYPE GetPriority() override { GX_STUB(0); }
+	void    STDMETHODCALLTYPE PreLoad() override { GX_STUB_VOID(); }
+	D3DRESOURCETYPE STDMETHODCALLTYPE GetType() override { return D3DRTYPE_VERTEXBUFFER; }
+	HRESULT STDMETHODCALLTYPE Lock(UINT, UINT, BYTE **data, DWORD) override { if (data) *data = nullptr; GX_STUB(D3DERR_INVALIDCALL); }
+	HRESULT STDMETHODCALLTYPE Unlock() override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetDesc(D3DVERTEXBUFFER_DESC *desc) override { if (desc) memset(desc, 0, sizeof(*desc)); GX_STUB(D3DERR_INVALIDCALL); }
+
+	std::vector<uint8_t> m_data;   // системная память под Lock (G1)
+
+private:
+	std::atomic<LONG> m_ref{1};
+};
+
+class GXIndexBuffer final : public IDirect3DIndexBuffer8 {
+public:
+	GX_IUNKNOWN_IMPL
+	HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice8 **dev) override { if (dev) *dev = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, const void *, DWORD, DWORD) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, void *, DWORD *) override { GX_STUB(D3DERR_NOTFOUND); }
+	HRESULT STDMETHODCALLTYPE FreePrivateData(REFGUID) override { GX_STUB(D3D_OK); }
+	DWORD   STDMETHODCALLTYPE SetPriority(DWORD) override { GX_STUB(0); }
+	DWORD   STDMETHODCALLTYPE GetPriority() override { GX_STUB(0); }
+	void    STDMETHODCALLTYPE PreLoad() override { GX_STUB_VOID(); }
+	D3DRESOURCETYPE STDMETHODCALLTYPE GetType() override { return D3DRTYPE_INDEXBUFFER; }
+	HRESULT STDMETHODCALLTYPE Lock(UINT, UINT, BYTE **data, DWORD) override { if (data) *data = nullptr; GX_STUB(D3DERR_INVALIDCALL); }
+	HRESULT STDMETHODCALLTYPE Unlock() override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetDesc(D3DINDEXBUFFER_DESC *desc) override { if (desc) memset(desc, 0, sizeof(*desc)); GX_STUB(D3DERR_INVALIDCALL); }
+
+	std::vector<uint8_t> m_data;   // системная память под Lock (G1)
+
+private:
+	std::atomic<LONG> m_ref{1};
+};
+
+/*****************************************************************************
+ * GXDevice — IDirect3DDevice8. В G0 реализованы только кадровые методы,
+ * остальное GX_STUB (их лог = ворклист G1).
+ */
+class GXDevice final : public IDirect3DDevice8 {
+public:
+	GXDevice(SDL_Window *win, SDL_GLContext ctx, const D3DPRESENT_PARAMETERS *pp);
+
+	GX_IUNKNOWN_IMPL
+	// --- реализуемые в G0.4 (d3d8_gles_device.cpp) ---
+	HRESULT STDMETHODCALLTYPE TestCooperativeLevel() override;
+	HRESULT STDMETHODCALLTYPE BeginScene() override;
+	HRESULT STDMETHODCALLTYPE EndScene() override;
+	HRESULT STDMETHODCALLTYPE Clear(DWORD rect_count, const D3DRECT *rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil) override;
+	HRESULT STDMETHODCALLTYPE Present(const RECT *src, const RECT *dst, HWND wnd, const RGNDATA *dirty) override;
+	HRESULT STDMETHODCALLTYPE GetBackBuffer(UINT idx, D3DBACKBUFFER_TYPE type, IDirect3DSurface8 **out) override;
+	HRESULT STDMETHODCALLTYPE GetRenderTarget(IDirect3DSurface8 **out) override;
+	HRESULT STDMETHODCALLTYPE GetDepthStencilSurface(IDirect3DSurface8 **out) override;
+	HRESULT STDMETHODCALLTYPE SetViewport(const D3DVIEWPORT8 *vp) override;
+	HRESULT STDMETHODCALLTYPE GetDisplayMode(D3DDISPLAYMODE *mode) override;
+	HRESULT STDMETHODCALLTYPE GetDeviceCaps(D3DCAPS8 *caps) override;
+
+	// --- заглушки (ворклист G1) ---
+	UINT    STDMETHODCALLTYPE GetAvailableTextureMem() override { GX_STUB(256 * 1024 * 1024); }
+	HRESULT STDMETHODCALLTYPE ResourceManagerDiscardBytes(DWORD) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetDirect3D(IDirect3D8 **d3d) override { if (d3d) *d3d = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE GetCreationParameters(D3DDEVICE_CREATION_PARAMETERS *p) override { if (p) memset(p, 0, sizeof(*p)); GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE SetCursorProperties(UINT, UINT, IDirect3DSurface8 *) override { GX_STUB(D3D_OK); }
+	void    STDMETHODCALLTYPE SetCursorPosition(UINT, UINT, DWORD) override { GX_STUB_VOID(); }
+	WINBOOL STDMETHODCALLTYPE ShowCursor(WINBOOL) override { GX_STUB(FALSE); }
+	HRESULT STDMETHODCALLTYPE CreateAdditionalSwapChain(D3DPRESENT_PARAMETERS *, IDirect3DSwapChain8 **out) override { if (out) *out = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE Reset(D3DPRESENT_PARAMETERS *) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetRasterStatus(D3DRASTER_STATUS *rs) override { if (rs) memset(rs, 0, sizeof(*rs)); GX_STUB(D3D_OK); }
+	void    STDMETHODCALLTYPE SetGammaRamp(DWORD, const D3DGAMMARAMP *) override { GX_STUB_VOID(); }
+	void    STDMETHODCALLTYPE GetGammaRamp(D3DGAMMARAMP *ramp) override { if (ramp) memset(ramp, 0, sizeof(*ramp)); GX_STUB_VOID(); }
+	HRESULT STDMETHODCALLTYPE CreateTexture(UINT, UINT, UINT, DWORD, D3DFORMAT, D3DPOOL, IDirect3DTexture8 **out) override { if (out) *out = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE CreateVolumeTexture(UINT, UINT, UINT, UINT, DWORD, D3DFORMAT, D3DPOOL, IDirect3DVolumeTexture8 **out) override { if (out) *out = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE CreateCubeTexture(UINT, UINT, DWORD, D3DFORMAT, D3DPOOL, IDirect3DCubeTexture8 **out) override { if (out) *out = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE CreateVertexBuffer(UINT, DWORD, DWORD, D3DPOOL, IDirect3DVertexBuffer8 **out) override { if (out) *out = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE CreateIndexBuffer(UINT, DWORD, D3DFORMAT, D3DPOOL, IDirect3DIndexBuffer8 **out) override { if (out) *out = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE CreateRenderTarget(UINT, UINT, D3DFORMAT, D3DMULTISAMPLE_TYPE, WINBOOL, IDirect3DSurface8 **out) override { if (out) *out = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE CreateDepthStencilSurface(UINT, UINT, D3DFORMAT, D3DMULTISAMPLE_TYPE, IDirect3DSurface8 **out) override { if (out) *out = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE CreateImageSurface(UINT, UINT, D3DFORMAT, IDirect3DSurface8 **out) override { if (out) *out = nullptr; GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE CopyRects(IDirect3DSurface8 *, const RECT *, UINT, IDirect3DSurface8 *, const POINT *) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE UpdateTexture(IDirect3DBaseTexture8 *, IDirect3DBaseTexture8 *) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetFrontBuffer(IDirect3DSurface8 *) override { GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE SetRenderTarget(IDirect3DSurface8 *, IDirect3DSurface8 *) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE SetTransform(D3DTRANSFORMSTATETYPE, const D3DMATRIX *) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetTransform(D3DTRANSFORMSTATETYPE, D3DMATRIX *m) override {
+		if (m) { memset(m, 0, sizeof(*m)); m->_11 = m->_22 = m->_33 = m->_44 = 1.0f; }
+		GX_STUB(D3D_OK);
+	}
+	HRESULT STDMETHODCALLTYPE MultiplyTransform(D3DTRANSFORMSTATETYPE, const D3DMATRIX *) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetViewport(D3DVIEWPORT8 *vp) override {
+		if (vp) { vp->X = 0; vp->Y = 0; vp->Width = m_width; vp->Height = m_height; vp->MinZ = 0.0f; vp->MaxZ = 1.0f; }
+		GX_STUB(D3D_OK);
+	}
+	HRESULT STDMETHODCALLTYPE SetMaterial(const D3DMATERIAL8 *) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetMaterial(D3DMATERIAL8 *m) override { if (m) memset(m, 0, sizeof(*m)); GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE SetLight(DWORD, const D3DLIGHT8 *) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetLight(DWORD, D3DLIGHT8 *l) override { if (l) memset(l, 0, sizeof(*l)); GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE LightEnable(DWORD, WINBOOL) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetLightEnable(DWORD, WINBOOL *e) override { if (e) *e = FALSE; GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE SetClipPlane(DWORD, const float *) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetClipPlane(DWORD, float *p) override { if (p) memset(p, 0, sizeof(float) * 4); GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE SetRenderState(D3DRENDERSTATETYPE, DWORD) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetRenderState(D3DRENDERSTATETYPE, DWORD *v) override { if (v) *v = 0; GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE BeginStateBlock() override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE EndStateBlock(DWORD *token) override { if (token) *token = 1; GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE ApplyStateBlock(DWORD) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE CaptureStateBlock(DWORD) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE DeleteStateBlock(DWORD) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE CreateStateBlock(D3DSTATEBLOCKTYPE, DWORD *token) override { if (token) *token = 1; GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE SetClipStatus(const D3DCLIPSTATUS8 *) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetClipStatus(D3DCLIPSTATUS8 *cs) override { if (cs) memset(cs, 0, sizeof(*cs)); GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetTexture(DWORD, IDirect3DBaseTexture8 **t) override { if (t) *t = nullptr; GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE SetTexture(DWORD, IDirect3DBaseTexture8 *) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetTextureStageState(DWORD, D3DTEXTURESTAGESTATETYPE, DWORD *v) override { if (v) *v = 0; GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE SetTextureStageState(DWORD, D3DTEXTURESTAGESTATETYPE, DWORD) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE ValidateDevice(DWORD *passes) override { if (passes) *passes = 1; GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetInfo(DWORD, void *, DWORD) override { GX_STUB(S_FALSE); }
+	HRESULT STDMETHODCALLTYPE SetPaletteEntries(UINT, const PALETTEENTRY *) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetPaletteEntries(UINT, PALETTEENTRY *) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE SetCurrentTexturePalette(UINT) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetCurrentTexturePalette(UINT *n) override { if (n) *n = 0; GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE DrawPrimitive(D3DPRIMITIVETYPE, UINT, UINT) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE DrawIndexedPrimitive(D3DPRIMITIVETYPE, UINT, UINT, UINT, UINT) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE DrawPrimitiveUP(D3DPRIMITIVETYPE, UINT, const void *, UINT) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE, UINT, UINT, UINT, const void *, D3DFORMAT, const void *, UINT) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE ProcessVertices(UINT, UINT, UINT, IDirect3DVertexBuffer8 *, DWORD) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE CreateVertexShader(const DWORD *, const DWORD *, DWORD *shader, DWORD) override { if (shader) *shader = 0; GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE SetVertexShader(DWORD) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetVertexShader(DWORD *h) override { if (h) *h = 0; GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE DeleteVertexShader(DWORD) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE SetVertexShaderConstant(DWORD, const void *, DWORD) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetVertexShaderConstant(DWORD, void *, DWORD) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetVertexShaderDeclaration(DWORD, void *, DWORD *) override { GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE GetVertexShaderFunction(DWORD, void *, DWORD *) override { GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE SetStreamSource(UINT, IDirect3DVertexBuffer8 *, UINT) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetStreamSource(UINT, IDirect3DVertexBuffer8 **vb, UINT *stride) override { if (vb) *vb = nullptr; if (stride) *stride = 0; GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE SetIndices(IDirect3DIndexBuffer8 *, UINT) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetIndices(IDirect3DIndexBuffer8 **ib, UINT *base) override { if (ib) *ib = nullptr; if (base) *base = 0; GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE CreatePixelShader(const DWORD *, DWORD *shader) override { if (shader) *shader = 0; GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE SetPixelShader(DWORD) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetPixelShader(DWORD *h) override { if (h) *h = 0; GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE DeletePixelShader(DWORD) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE SetPixelShaderConstant(DWORD, const void *, DWORD) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetPixelShaderConstant(DWORD, void *, DWORD) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE GetPixelShaderFunction(DWORD, void *, DWORD *) override { GX_STUB(D3DERR_NOTAVAILABLE); }
+	HRESULT STDMETHODCALLTYPE DrawRectPatch(UINT, const float *, const D3DRECTPATCH_INFO *) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE DrawTriPatch(UINT, const float *, const D3DTRIPATCH_INFO *) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE DeletePatch(UINT) override { GX_STUB(D3D_OK); }
+
+private:
+	std::atomic<LONG> m_ref{1};
+	SDL_Window *m_win = nullptr;
+	SDL_GLContext m_ctx = nullptr;
+	UINT m_width = 0;
+	UINT m_height = 0;
+	GXSurface *m_backBuffer = nullptr;
+	GXSurface *m_depthStencil = nullptr;
+};
+
+/*****************************************************************************
+ * GXDirect3D8 — фабрика; ключевые методы в d3d8_gles_main.cpp.
+ */
+class GXDirect3D8 final : public IDirect3D8 {
+public:
+	GX_IUNKNOWN_IMPL
+	// --- реализуемые (d3d8_gles_main.cpp) ---
+	UINT    STDMETHODCALLTYPE GetAdapterCount() override;
+	HRESULT STDMETHODCALLTYPE GetAdapterIdentifier(UINT adapter, DWORD flags, D3DADAPTER_IDENTIFIER8 *id) override;
+	UINT    STDMETHODCALLTYPE GetAdapterModeCount(UINT adapter) override;
+	HRESULT STDMETHODCALLTYPE EnumAdapterModes(UINT adapter, UINT mode, D3DDISPLAYMODE *m) override;
+	HRESULT STDMETHODCALLTYPE GetAdapterDisplayMode(UINT adapter, D3DDISPLAYMODE *m) override;
+	HRESULT STDMETHODCALLTYPE CheckDeviceFormat(UINT adapter, D3DDEVTYPE type, D3DFORMAT adapterFmt, DWORD usage, D3DRESOURCETYPE rtype, D3DFORMAT checkFmt) override;
+	HRESULT STDMETHODCALLTYPE GetDeviceCaps(UINT adapter, D3DDEVTYPE type, D3DCAPS8 *caps) override;
+	HRESULT STDMETHODCALLTYPE CreateDevice(UINT adapter, D3DDEVTYPE type, HWND hwnd, DWORD flags, D3DPRESENT_PARAMETERS *pp, IDirect3DDevice8 **outDev) override;
+
+	// --- заглушки ---
+	HRESULT STDMETHODCALLTYPE RegisterSoftwareDevice(void *) override { GX_STUB(D3D_OK); }
+	HRESULT STDMETHODCALLTYPE CheckDeviceType(UINT, D3DDEVTYPE, D3DFORMAT, D3DFORMAT, WINBOOL) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE CheckDeviceMultiSampleType(UINT, D3DDEVTYPE, D3DFORMAT, WINBOOL, D3DMULTISAMPLE_TYPE ms) override {
+		return (ms == D3DMULTISAMPLE_NONE) ? D3D_OK : D3DERR_NOTAVAILABLE;
+	}
+	HRESULT STDMETHODCALLTYPE CheckDepthStencilMatch(UINT, D3DDEVTYPE, D3DFORMAT, D3DFORMAT, D3DFORMAT) override { return D3D_OK; }
+	HMONITOR STDMETHODCALLTYPE GetAdapterMonitor(UINT) override { return (HMONITOR)nullptr; }
+
+private:
+	std::atomic<LONG> m_ref{1};
+};
