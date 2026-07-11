@@ -199,6 +199,14 @@ struct TouchState {
 
 TouchState s_touch;
 
+// Трейс постройки для безглазой верификации жестов через logcat (adb-прогоны).
+#if defined(__ANDROID__)
+#include <android/log.h>
+#define GX_TOUCH_LOG(...) __android_log_print(ANDROID_LOG_INFO, "GX-TOUCH", __VA_ARGS__)
+#else
+#define GX_TOUCH_LOG(...) ((void)0)
+#endif
+
 const Uint64 LONG_PRESS_MS = 600;
 const Uint64 DOUBLE_TAP_MS = 350;      // окно второго тапа
 const Uint64 SELECT_HOLD_MS = 250;     // удержание второго тапа = рамка
@@ -364,6 +372,9 @@ void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &eve
 				                   s_touch.lastX, s_touch.lastY, SDL_BUTTON_LEFT);
 				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, px, py);
 				s_touch.phase = TouchState::PLACE_ROTATE;
+				GX_TOUCH_LOG("PLACE_ROTATE enter: anchor=(%.0f,%.0f) f2=(%.0f,%.0f) anchored=%d",
+				             s_touch.lastX, s_touch.lastY, px, py,
+				             TheInGameUI ? (int)TheInGameUI->isPlacementAnchored() : -1);
 			} else {
 				beginPan2(winW, winH);
 			}
@@ -377,16 +388,7 @@ void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &eve
 			                   s_touch.lastX, s_touch.lastY, SDL_BUTTON_LEFT);
 			beginPan2(winW, winH);
 		}
-		else if (s_touch.phase == TouchState::PLACE_ROTATE && s_touch.finger2 == 0) {
-			// Пользователь снова коснулся вторым пальцем — продолжаем поворот.
-			s_touch.finger2 = event.tfinger.fingerID;
-			s_touch.f2x = event.tfinger.x;
-			s_touch.f2y = event.tfinger.y;
-			s_touch.last2X = px;
-			s_touch.last2Y = py;
-			sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, px, py);
-		}
-		// LONGPRESSED / PAN2 with extra fingers: ignored
+		// LONGPRESSED / PAN2 / PLACE_ROTATE with extra fingers: ignored
 		break;
 
 	case SDL_EVENT_FINGER_MOTION: {
@@ -413,6 +415,7 @@ void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &eve
 				// интерфейс/меню — прежний LMB-драг (скроллбары, списки).
 				if (gxPlacementActive() && !gxPointOverUI(s_touch.downX, s_touch.downY, winW, winH)) {
 					s_touch.phase = TouchState::PLACE_MOVE;
+					GX_TOUCH_LOG("PLACE_MOVE enter: (%.0f,%.0f)", px, py);
 					sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, px, py);
 				} else if (gxWorldPanAllowed() && !gxPointOverUI(s_touch.downX, s_touch.downY, winW, winH)) {
 					s_touch.phase = TouchState::PANNING;
@@ -527,6 +530,7 @@ void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &eve
 				if (event.type == SDL_EVENT_FINGER_CANCELED) {
 					break;
 				}
+				GX_TOUCH_LOG("PLACE commit: (%.0f,%.0f)", s_touch.lastX, s_touch.lastY);
 				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, s_touch.lastX, s_touch.lastY);
 				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_DOWN,
 				                   s_touch.lastX, s_touch.lastY, SDL_BUTTON_LEFT);
@@ -534,27 +538,27 @@ void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &eve
 				                   s_touch.lastX, s_touch.lastY, SDL_BUTTON_LEFT);
 				break;
 			case TouchState::PLACE_ROTATE:
-				// Здание ставится только когда подняты ОБА пальца; отпуск
-				// пальца2 лишь фиксирует угол (LMB остаётся прижатым).
-				if (event.tfinger.fingerID == s_touch.finger2) {
-					s_touch.finger2 = 0;
-					return;   // остаёмся в PLACE_ROTATE, палец1 держит постройку
-				}
-				// поднят палец1
-				if (s_touch.finger2 != 0) {
-					// палец2 ещё на экране — он теперь «держатель»
+				// Отпуск пальца-ротатора лишь фиксирует угол: снимаем якорь
+				// НАПРЯМУЮ (угол живёт на призраке — m_placeIcon->getOrientation()
+				// — и переживает это), LMB-up НЕ шлём: без якоря такой клик
+				// утёк бы вниз по транслятору как приказ. Оставшийся палец
+				// снова ВОЗИТ здание (PLACE_MOVE).
+				if (TheInGameUI != nullptr)
+					TheInGameUI->setPlacementStart(nullptr);
+				if (event.tfinger.fingerID == s_touch.finger1 && s_touch.finger2 != 0) {
+					// поднят палец-держатель — ротатор становится держателем
 					s_touch.finger1 = s_touch.finger2;
 					s_touch.f1x = s_touch.f2x;
 					s_touch.f1y = s_touch.f2y;
 					s_touch.lastX = s_touch.last2X;
 					s_touch.lastY = s_touch.last2Y;
-					s_touch.finger2 = 0;
-					return;
 				}
-				// последний палец поднят — ставим с накрученным углом
-				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_UP,
-				                   s_touch.last2X, s_touch.last2Y, SDL_BUTTON_LEFT);
-				break;
+				s_touch.finger2 = 0;
+				s_touch.phase = TouchState::PLACE_MOVE;
+				GX_TOUCH_LOG("PLACE_ROTATE exit: unanchored=%d holder=(%.0f,%.0f)",
+				             TheInGameUI ? (int)!TheInGameUI->isPlacementAnchored() : -1,
+				             s_touch.lastX, s_touch.lastY);
+				return;   // не сбрасывать в IDLE — постройка продолжается
 			case TouchState::PAN2:
 				// Один палец поднят — продолжаем панораму оставшимся.
 				if (event.tfinger.fingerID == s_touch.finger1) {
@@ -599,6 +603,73 @@ void updateTouchLongPress(SDL3Mouse *mouse, SDL_Window *window)
 		s_touch.phase = TouchState::SELECTING;
 	}
 }
+
+#if defined(__ANDROID__)
+// Отладочный инжектор мультитач-жестов для adb-прогонов: /dev/input требует
+// рута, а `adb shell input` не умеет два пальца. Поток раз в полсекунды ищет
+// <files>/gx_touch_script.txt (доступен через run-as — APK debuggable),
+// исполняет его построчно и удаляет. Формат (координаты — пиксели окна):
+//   d <fingerID> <x> <y>   палец коснулся
+//   m <fingerID> <x> <y>   палец двигается
+//   u <fingerID> <x> <y>   палец поднят
+//   s <мс>                 пауза
+// События уходят через SDL_PushEvent тем же маршрутом, что и настоящие.
+void gxPushFinger(Uint32 type, Sint64 fingerId, float xPx, float yPx)
+{
+	SDL_Window *const *wins = SDL_GetWindows(nullptr);
+	SDL_Window *win = wins != nullptr ? wins[0] : nullptr;
+	if (win == nullptr)
+		return;
+	int w = 0, h = 0;
+	SDL_GetWindowSize(win, &w, &h);
+	if (w <= 0 || h <= 0)
+		return;
+	SDL_Event e;
+	SDL_zero(e);
+	e.tfinger.type = (SDL_EventType)type;
+	e.tfinger.timestamp = SDL_GetTicksNS();
+	e.tfinger.touchID = (SDL_TouchID)0x6758;   // 'gX' — синтетический тачскрин
+	e.tfinger.fingerID = (SDL_FingerID)fingerId;
+	e.tfinger.x = xPx / (float)w;
+	e.tfinger.y = yPx / (float)h;
+	e.tfinger.pressure = 1.0f;
+	e.tfinger.windowID = SDL_GetWindowID(win);
+	SDL_PushEvent(&e);
+}
+
+int gxTouchScriptThread(void *)
+{
+	const char *base = SDL_GetAndroidInternalStoragePath();  // SDL-owned
+	if (base == nullptr)
+		return 0;
+	char path[1024];
+	snprintf(path, sizeof(path), "%s/gx_touch_script.txt", base);
+	for (;;) {
+		SDL_Delay(500);
+		FILE *f = fopen(path, "r");
+		if (f == nullptr)
+			continue;
+		GX_TOUCH_LOG("script: executing %s", path);
+		char line[128];
+		while (fgets(line, sizeof(line), f) != nullptr) {
+			long long id = 0;
+			float x = 0.0f, y = 0.0f;
+			int ms = 0;
+			if (sscanf(line, "d %lld %f %f", &id, &x, &y) == 3)
+				gxPushFinger(SDL_EVENT_FINGER_DOWN, id, x, y);
+			else if (sscanf(line, "m %lld %f %f", &id, &x, &y) == 3)
+				gxPushFinger(SDL_EVENT_FINGER_MOTION, id, x, y);
+			else if (sscanf(line, "u %lld %f %f", &id, &x, &y) == 3)
+				gxPushFinger(SDL_EVENT_FINGER_UP, id, x, y);
+			else if (sscanf(line, "s %d", &ms) == 1)
+				SDL_Delay((Uint32)ms);
+		}
+		fclose(f);
+		remove(path);
+		GX_TOUCH_LOG("script: done");
+	}
+}
+#endif // __ANDROID__
 
 } // anonymous namespace
 #endif // SAGE_MOBILE
@@ -791,6 +862,15 @@ void SDL3GameEngine::execute(void)
  */
 void SDL3GameEngine::serviceWindowsOS(void)
 {
+#if defined(__ANDROID__) && defined(SAGE_MOBILE)
+	// Отладочный инжектор жестов (см. gxTouchScriptThread): стартуем после
+	// инициализации SDL, один раз на процесс.
+	static bool s_touchScriptStarted = false;
+	if (!s_touchScriptStarted) {
+		s_touchScriptStarted = true;
+		SDL_DetachThread(SDL_CreateThread(gxTouchScriptThread, "gx-touch-script", nullptr));
+	}
+#endif
 	pollSDL3Events();
 }
 
