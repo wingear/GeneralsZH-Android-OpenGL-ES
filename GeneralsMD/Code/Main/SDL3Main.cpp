@@ -747,6 +747,12 @@ int main(int argc, char* argv[])
 
 		// Create SDL3 window with Vulkan support
 		fprintf(stderr, "INFO: Creating SDL3 Vulkan window...\n");
+		// GX-GLES fix: ВСЕГДА ландшафт. Манифест задаёт landscape, но SDLActivity
+		// перезапрашивает ориентацию в рантайме: RESIZABLE-окно БЕЗ хинта →
+		// SCREEN_ORIENTATION_FULL_USER → системный портрет-лок побеждает.
+		// Хинт «только ландшафт» даёт USER_LANDSCAPE (оба направления по сенсору).
+		SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+
 		// GX-GLES: GL-окно для gles-пути, Vulkan-окно для DXVK.
 		const char *gxRenderer = getenv("GX_RENDERER");
 		const bool useGles = (gxRenderer == nullptr) || (strcmp(gxRenderer, "dxvk") != 0);
