@@ -60,6 +60,8 @@ public:
 	virtual void setVisibility(Bool visible);
 	virtual void loseFocus();
 	virtual void regainFocus();
+	// GX-GLES: честный ответ о физической мыши (гейт edge-скролла на таче)
+	virtual Bool isPhysicalMousePresent() const override { return SDL_HasMouse(); }
 
 	// SDL3-specific methods
 	// Fighter19 pattern: addSDLEvent() accepts raw SDL_Event directly

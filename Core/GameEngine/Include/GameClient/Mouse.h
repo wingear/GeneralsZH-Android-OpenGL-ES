@@ -308,6 +308,10 @@ public:
 	virtual void setVisibility(Bool visible) { m_visible = visible; } // set visibility for load screens, etc
 	Bool getVisibility() { return m_visible; } // get visibility state
 
+	// GX-GLES @feature 11/07/2026 Есть ли физическая мышь. На тач-устройствах
+	// SDL3Mouse отвечает честно; edge-скролл у кромки включается только с мышью.
+	virtual Bool isPhysicalMousePresent() const { return TRUE; }
+
 	void drawTooltip();					///< draw the tooltip text
 	void drawCursorText();			///< draw the mouse cursor text
 	Int getCursorIndex( const AsciiString& name );

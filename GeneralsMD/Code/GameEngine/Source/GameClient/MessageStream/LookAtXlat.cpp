@@ -353,7 +353,11 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 				}
 				else
 				{
-					if ( m_currentPos.x < edgeScrollSize || m_currentPos.y < edgeScrollSize || m_currentPos.y >= height-edgeScrollSize || m_currentPos.x >= width-edgeScrollSize )
+					// GX-GLES @tweak 11/07/2026 Edge-скролл только с физической мышью:
+					// на таче курсор «застревает» в точке последнего тапа и у кромки
+					// экрана вызывал бесконечную прокрутку.
+					if ( TheMouse != nullptr && TheMouse->isPhysicalMousePresent() &&
+					     (m_currentPos.x < edgeScrollSize || m_currentPos.y < edgeScrollSize || m_currentPos.y >= height-edgeScrollSize || m_currentPos.x >= width-edgeScrollSize) )
 					{
 						setScrolling(SCROLL_SCREENEDGE);
 					}
