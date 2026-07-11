@@ -57,6 +57,11 @@
 #include "meshmatdesc.h"
 #include "texturethumbnail.h"
 #include "wwprofile.h"
+#if defined(__ANDROID__)
+#include <set>
+#include <mutex>
+#include <android/log.h>
+#endif
 
 const unsigned DEFAULT_INACTIVATION_TIME=20000;
 
@@ -953,6 +958,23 @@ void TextureClass::Apply(unsigned int stage)
 	LastAccessed=WW3D::Get_Sync_Time();
 
 	DX8_RECORD_TEXTURE(this);
+
+#if defined(__ANDROID__)
+	// GX-GLES: разовый лог «D3D-указатель → имя файла» для корреляции с
+	// форензик-дампом draw-состояний бэкенда (gx_drawdump.txt, поле t0/t1).
+	{
+		static std::mutex s_gxLogMutex;
+		static std::set<void*> s_gxLoggedTextures;
+		void *d3dTex = (void *)Peek_D3D_Base_Texture();
+		if (d3dTex != nullptr) {
+			std::lock_guard<std::mutex> lock(s_gxLogMutex);
+			if (s_gxLoggedTextures.insert(d3dTex).second) {
+				__android_log_print(ANDROID_LOG_INFO, "GX-TEX", "%p %s",
+				                    d3dTex, (const char *)Get_Full_Path());
+			}
+		}
+	}
+#endif
 
 	// Set texture itself
 	if (WW3D::Is_Texturing_Enabled())

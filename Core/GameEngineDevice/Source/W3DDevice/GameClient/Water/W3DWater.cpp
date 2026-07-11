@@ -62,6 +62,9 @@
 #include "GameClient/Water.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/PolygonTrigger.h"
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
 #include "GameLogic/ScriptEngine.h"
 #include "W3DDevice/GameClient/W3DShaderManager.h"
 #include "W3DDevice/GameClient/W3DDisplay.h"
@@ -1536,13 +1539,22 @@ void WaterRenderObjClass::renderMirror(CameraClass *cam)
 //DECLARE_PERF_TIMER(Water)
 void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 {
+#if defined(__ANDROID__)
+	// GX-GLES диагностика пути волн: какой выход срабатывает
+	static int s_gxWaterLog = 8;
+	const bool gxLog = s_gxWaterLog > 0;
+	if (gxLog) --s_gxWaterLog;
+	#define GX_WATER_SAY(tag) do { if (gxLog) __android_log_print(ANDROID_LOG_INFO, "GX-WAK", "Render %s type=%d", tag, (int)m_waterType); } while (0)
+#else
+	#define GX_WATER_SAY(tag) ((void)0)
+#endif
 	//USE_PERF_TIMER(Water)
 	if (TheTerrainRenderObject && !TheTerrainRenderObject->getMap())
-		return;	//no map has been loaded yet.
+		{ GX_WATER_SAY("out:nomap"); return; }	//no map has been loaded yet.
 
 	if (((RTS3DScene *)rinfo.Camera.Get_User_Data())->getCustomPassMode() == SCENE_PASS_ALPHA_MASK ||
 		((SceneClass *)rinfo.Camera.Get_User_Data())->Get_Extra_Pass_Polygon_Mode() == SceneClass::EXTRA_PASS_CLEAR_LINE)
-		return;	//water is not drawn in wireframe or custom scene passes
+		{ GX_WATER_SAY("out:pass"); return; }	//water is not drawn in wireframe or custom scene passes
 
 #ifdef EXTENDED_STATS
 	if (DX8Wrapper::stats.m_disableWater) {
@@ -1550,7 +1562,7 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 	}
 #endif
 	if (ShaderClass::Is_Backface_Culling_Inverted())
-		return;	//the water object will not reflect in itself, so don't do anything if rendering a mirror.
+		{ GX_WATER_SAY("out:mirror"); return; }	//the water object will not reflect in itself, so don't do anything if rendering a mirror.
 
 	//this water type needs to rendered after the rest of scene, so buffer it up for later
 
@@ -1561,8 +1573,10 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 	if (WW3D::Are_Static_Sort_Lists_Enabled() && sort_level != SORT_LEVEL_NONE)
 	{
 		WW3D::Add_To_Static_Sort_List(this, sort_level);
+		GX_WATER_SAY("out:sortlist");
 		return;
 	}
+	GX_WATER_SAY("draw");
 
 	switch(m_waterType)
 	{
@@ -1752,6 +1766,10 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 
 	if (m_waterTrackSystem)
 		m_waterTrackSystem->flush(rinfo);
+	GX_WATER_SAY("flushed");
+#if defined(__ANDROID__)
+	#undef GX_WATER_SAY
+#endif
 
 //	renderWaterMesh();
 //	renderWaterWave();

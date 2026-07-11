@@ -270,11 +270,23 @@ void GXTexture::gx_bind()
 				gx_upload_level(i);
 	}
 	glBindTexture(GL_TEXTURE_2D, m_gl);
-	// Мип-цепочка: сколько уровней непрерывно загружено с нулевого.
-	GLint top = 0;
+	// Мип-цепочка: непрерывный диапазон загруженных уровней. При texture
+	// reduction (GameLOD Medium/Low) движок вовсе НЕ заливает уровень 0 —
+	// без BASE_LEVEL текстура в ES неполная и сэмплится чёрным (0,0,0,1):
+	// так выглядели «чёрные блоки» пыли.
+	GLint base = 0;
+	while ((size_t)base < m_levels.size() && !((m_uploadedMask >> base) & 1u))
+		++base;
+	if ((size_t)base >= m_levels.size())
+		base = 0;
+	GLint top = base;
 	while ((size_t)(top + 1) < m_levels.size() && ((m_uploadedMask >> (top + 1)) & 1u))
 		++top;
-	if (top != m_appliedMaxLevel && m_gl) {
+	if (m_gl && base != m_appliedBaseLevel) {
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, base);
+		m_appliedBaseLevel = base;
+	}
+	if (m_gl && top != m_appliedMaxLevel) {
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, top);
 		m_appliedMaxLevel = top;
 	}

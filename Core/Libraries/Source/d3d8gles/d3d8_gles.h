@@ -91,6 +91,11 @@ public:
 	void gx_sampler(GLint wrapS, GLint wrapT, GLint minF, GLint magF);
 	int gx_top_level() const { return m_appliedMaxLevel; }   // доступная вершина мип-цепочки
 	GLuint gx_gl() const { return m_gl; }
+	// --- диагностика (форензик-дамп draw-состояний) ---
+	UINT gx_width() const { return m_levels.empty() ? 0 : m_levels[0]->m_desc.Width; }
+	UINT gx_height() const { return m_levels.empty() ? 0 : m_levels[0]->m_desc.Height; }
+	int gx_format() const { return m_levels.empty() ? 0 : (int)m_levels[0]->m_desc.Format; }
+	uint32_t gx_uploaded() const { return m_uploadedMask; }
 	GLuint gx_ensure_rt();              // FBO с этой текстурой как color attachment (render-to-texture)
 
 private:
@@ -102,6 +107,7 @@ private:
 	uint32_t m_dirtyMask = 0;   // уровни, не выгруженные из-за чужого потока (флаш на bind в G2)
 	uint32_t m_uploadedMask = 0;   // какие уровни реально доехали до GL
 	GLint m_appliedMaxLevel = 0;
+	GLint m_appliedBaseLevel = 0;
 	GLint m_wrapS = 0, m_wrapT = 0, m_minF = 0, m_magF = 0;   // кэш сэмплера
 };
 
@@ -364,8 +370,9 @@ private:
 	GLint m_locTex0 = -1, m_locTex1 = -1, m_locTex0Bound = -1, m_locTex1Bound = -1;
 	GLint m_locCStage[2] = {-1, -1}, m_locAStage[2] = {-1, -1};
 	GLint m_locAlphaFunc = -1, m_locAlphaRef = -1;
-	GLint m_locWorld = -1, m_locLighting = -1, m_locBaseCol = -1, m_locMatDiffuse = -1;
-	GLint m_locUseVtxDif = -1, m_locNumLights = -1;
+	GLint m_locWorld = -1, m_locLighting = -1, m_locMatDiffuse = -1;
+	GLint m_locMatSrc = -1, m_locMatAmbient = -1, m_locMatEmissive = -1, m_locAmbSum = -1;
+	GLint m_locNumLights = -1;
 	GLint m_locLightPos = -1, m_locLightCol = -1, m_locLightAtt = -1;
 	GLint m_locTFactor = -1;
 	GLint m_locWV = -1, m_locUVSrc = -1, m_locUVMat[2] = {-1, -1};
@@ -375,6 +382,13 @@ private:
 	int m_fpsFrames = 0;
 	int m_fpsValue = 0;
 	GLuint m_scratchVBO = 0, m_scratchIBO = 0;   // для Draw*UP
+	// --- форензик-дамп draw-состояний: файл-флаг <internal>/gx_diag.txt (число
+	// кадров), дамп в <internal>/gx_drawdump.txt; поллинг из Present ---
+	void gx_diag_poll();
+	FILE *m_diagFile = nullptr;
+	int m_diagFrames = 0;
+	int m_frameNo = 0;
+	int m_drawNo = 0;
 };
 
 /*****************************************************************************

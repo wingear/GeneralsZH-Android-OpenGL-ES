@@ -51,6 +51,9 @@
 #include "GameClient/Water.h"
 #include "GameLogic/TerrainLogic.h"
 #include "Common/FramePacer.h"
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
 #include "Common/GlobalData.h"
 #include "Common/UnicodeString.h"
 #include "Common/file.h"
@@ -859,8 +862,9 @@ Try improving the fit to vertical surfaces like cliffs.
 	if (!TheGlobalData->m_showSoftWaterEdge || TheWaterTransparency->m_transparentWaterDepth ==0 )
 		return;
 
-	if (TheGlobalData->m_usingWaterTrackEditor)
 	// GeneralsX @bugfix BenderAI 13/02/2026 Windows-only debug function
+	// GX-GLES fix: висячий if без тела на не-Windows делал update() своим телом —
+	// анимация волн замирала. if целиком под _WIN32.
 #ifdef _WIN32
 	if (TheGlobalData->m_usingWaterTrackEditor)
 		TestWaterUpdate();
@@ -869,6 +873,19 @@ Try improving the fit to vertical surfaces like cliffs.
 	update();	//update positions of all the tracks
 
 	rinfo.Camera.Apply();
+
+#if defined(__ANDROID__)
+	{	// GX-GLES диагностика: сколько волновых треков живо на флаше
+		static int s_gxLogBudget = 5;
+		if (s_gxLogBudget > 0) {
+			--s_gxLogBudget;
+			int n = 0;
+			for (WaterTracksObj *m = m_usedModules; m; m = m->m_nextSystem) ++n;
+			__android_log_print(ANDROID_LOG_INFO, "GX-WAK", "flush mods=%d inverted=%d",
+			                    n, (int)ShaderClass::Is_Backface_Culling_Inverted());
+		}
+	}
+#endif
 
 	if (!m_usedModules || ShaderClass::Is_Backface_Culling_Inverted())
 		return;	//don't render track marks in reflections.
@@ -1002,6 +1019,12 @@ void WaterTracksRenderSystem::loadTracks()
 	fileName.concat(".wak");
 
 	File *file = TheFileSystem->openFile(fileName.str(), File::READ | File::BINARY);
+#if defined(__ANDROID__)
+	// GX-GLES диагностика: волны берега грузятся отсюда; при отсутствии треков
+	// в дампе нет ни одного draw с ZBIAS=8.
+	__android_log_print(ANDROID_LOG_INFO, "GX-WAK", "loadTracks '%s' -> %s",
+	                    fileName.str(), file ? "OPEN" : "MISS");
+#endif
 	WaterTracksObj *umod;
 	Int trackCount=0;
 	Int flipU=0;
@@ -1013,6 +1036,9 @@ void WaterTracksRenderSystem::loadTracks()
 		file->seek(-4,File::END);
 		file->read(&trackCount,sizeof(trackCount));
 		file->seek(0, File::START);
+#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "GX-WAK", "trackCount=%d", trackCount);
+#endif
 		for (Int i=0; i<trackCount; i++)
 		{
 		tryagain:

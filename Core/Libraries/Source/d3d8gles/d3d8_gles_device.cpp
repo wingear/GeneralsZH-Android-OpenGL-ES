@@ -34,6 +34,12 @@ GXDevice::GXDevice(SDL_Window *win, SDL_GLContext ctx, const D3DPRESENT_PARAMETE
 	m_rs[D3DRS_STENCILPASS] = D3DSTENCILOP_KEEP;
 	m_rs[D3DRS_COLORWRITEENABLE] = 0xF;
 	m_rs[D3DRS_TEXTUREFACTOR] = 0xFFFFFFFFu;
+	// Дефолты D3D8 для источников цветов материала (движок задаёт их явно,
+	// но до первого Apply материала работают эти)
+	m_rs[D3DRS_COLORVERTEX] = 1;
+	m_rs[D3DRS_DIFFUSEMATERIALSOURCE]  = D3DMCS_COLOR1;
+	m_rs[D3DRS_AMBIENTMATERIALSOURCE]  = D3DMCS_MATERIAL;
+	m_rs[D3DRS_EMISSIVEMATERIALSOURCE] = D3DMCS_MATERIAL;
 	// Дефолты texture stage states (D3D8): стейдж 0 модулирует текстуру с diffuse,
 	// стейджи выше — выключены; адресация WRAP, фильтры LINEAR.
 	for (int st = 0; st < 2; ++st) {
@@ -79,6 +85,45 @@ HRESULT GXDevice::Clear(DWORD count, const D3DRECT *, DWORD flags,
 
 extern int g_gxDrawCalls, g_gxTexturedDraws;   // статистика кадра (pipeline.cpp)
 
+// Форензик-дамп: файл-флаг gx_diag.txt (содержимое = число кадров) включает
+// подробный лог каждого draw в gx_drawdump.txt. Снимается на живой игре в
+// момент появления бага (пыль/волны/стелс) — состояния говорят сами за себя.
+void GXDevice::gx_diag_poll()
+{
+	++m_frameNo;
+	m_drawNo = 0;
+	if (m_diagFrames > 0) {
+		if (--m_diagFrames == 0 && m_diagFile) {
+			fclose(m_diagFile);
+			m_diagFile = nullptr;
+			GXLOG("diag dump complete (frame %d)", m_frameNo);
+		}
+		return;
+	}
+	if (m_frameNo % 30 != 0)
+		return;   // не дёргаем ФС каждый кадр
+	const char *base = SDL_GetAndroidInternalStoragePath();
+	if (!base)
+		return;
+	char flag[1024];
+	snprintf(flag, sizeof(flag), "%s/gx_diag.txt", base);
+	FILE *f = fopen(flag, "r");
+	if (!f)
+		return;
+	int frames = 0;
+	if (fscanf(f, "%d", &frames) != 1 || frames <= 0)
+		frames = 3;
+	fclose(f);
+	remove(flag);
+	char dump[1024];
+	snprintf(dump, sizeof(dump), "%s/gx_drawdump.txt", base);
+	m_diagFile = fopen(dump, "w");
+	if (m_diagFile) {
+		m_diagFrames = frames;
+		GXLOG("diag dump armed: %d frames -> %s", frames, dump);
+	}
+}
+
 HRESULT GXDevice::Present(const RECT *, const RECT *, HWND, const RGNDATA *)
 {
 	static int frames = 0;
@@ -88,6 +133,7 @@ HRESULT GXDevice::Present(const RECT *, const RECT *, HWND, const RGNDATA *)
 
 	gx_draw_fps_overlay();
 	SDL_GL_SwapWindow(m_win);
+	gx_diag_poll();
 
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);

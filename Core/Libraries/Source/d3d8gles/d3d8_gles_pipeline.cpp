@@ -119,12 +119,16 @@ uniform mat4 uWV;
 uniform ivec2 uUVSrc;
 uniform mat4 uUVMat0;
 uniform mat4 uUVMat1;
-// Вершинный свет (D3D fixed-function, directional): uBaseCol = emissive +
-// ambient-слагаемые (CPU); материальный diffuse — из вершины или uMatDiffuse.
+// Вершинный свет (D3D fixed-function): источники MATERIALSOURCE честные —
+// diffuse/ambient/emissive берутся из материала или вершинного цвета (COLOR1).
+// Скины пишут в вершинный diffuse НОЛЬ при DiffuseColorSource=MATERIAL
+// (dx8renderer.cpp), игнорирование источника давало чёрную пехоту.
 uniform bool uLighting;
-uniform vec3 uBaseCol;
+uniform ivec3 uMatSrc;      // x/y/z: diffuse/ambient/emissive, 0=материал 1=вершина
+uniform vec3 uMatAmbient;
+uniform vec3 uMatEmissive;
+uniform vec3 uAmbSum;       // RS_AMBIENT + Σ light.Ambient (умножается на ambient)
 uniform vec4 uMatDiffuse;
-uniform bool uUseVtxDif;
 uniform int uNumLights;
 // xyz: направление (dir) или мировая позиция (point); w: 0=directional, 1=point
 uniform vec4 uLightPos[4];
@@ -145,10 +149,13 @@ void main() {
 	gl_Position.y *= uFlipY;
 	vec4 dif = aColor.bgra;   // D3DCOLOR в памяти: B,G,R,A
 	if (uLighting) {
-		if (!uUseVtxDif) dif = uMatDiffuse;
+		vec4 vcol = dif;
+		dif = uMatSrc.x == 1 ? vcol : uMatDiffuse;
+		vec3 amb = uMatSrc.y == 1 ? vcol.rgb : uMatAmbient;
+		vec3 emi = uMatSrc.z == 1 ? vcol.rgb : uMatEmissive;
 		vec3 n = normalize(mat3(uWorld) * aNormal);
 		vec3 wpos = (uWorld * vec4(aPos.xyz, 1.0)).xyz;
-		vec3 c = uBaseCol;
+		vec3 c = emi + uAmbSum * amb;
 		for (int i = 0; i < uNumLights; ++i) {
 			vec3 ldir;
 			float atten = 1.0;
@@ -327,9 +334,11 @@ bool GXDevice::gx_ensure_program()
 	m_locAlphaRef  = glGetUniformLocation(m_prog, "uAlphaRef");
 	m_locWorld      = glGetUniformLocation(m_prog, "uWorld");
 	m_locLighting   = glGetUniformLocation(m_prog, "uLighting");
-	m_locBaseCol    = glGetUniformLocation(m_prog, "uBaseCol");
+	m_locMatSrc     = glGetUniformLocation(m_prog, "uMatSrc");
+	m_locMatAmbient = glGetUniformLocation(m_prog, "uMatAmbient");
+	m_locMatEmissive= glGetUniformLocation(m_prog, "uMatEmissive");
+	m_locAmbSum     = glGetUniformLocation(m_prog, "uAmbSum");
 	m_locMatDiffuse = glGetUniformLocation(m_prog, "uMatDiffuse");
-	m_locUseVtxDif  = glGetUniformLocation(m_prog, "uUseVtxDif");
 	m_locNumLights  = glGetUniformLocation(m_prog, "uNumLights");
 	m_locLightPos   = glGetUniformLocation(m_prog, "uLightPos");
 	m_locLightCol   = glGetUniformLocation(m_prog, "uLightCol");
@@ -411,22 +420,32 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 		glUniformMatrix4fv(m_locWorld, 1, GL_FALSE, &m_world._11);
 		glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, (GLsizei)effStride, vertexBase + L.normalOffset);
 		glEnableVertexAttribArray(1);
-		// база: emissive + глобальный ambient*mat.Ambient + Σ light.Ambient*mat.Ambient
+		// Источники цветов материала (D3DRS_*MATERIALSOURCE): вершинный COLOR1
+		// только при COLORVERTEX и наличии diffuse в FVF; COLOR2 (specular) не
+		// носим — материал. Порядок ivec3: diffuse, ambient, emissive.
+		const bool cv = m_rs[D3DRS_COLORVERTEX] != 0 && L.diffuseOffset >= 0;
+		auto matSrc = [&](DWORD rs) -> GLint {
+			return (cv && m_rs[rs] == D3DMCS_COLOR1) ? 1 : 0;
+		};
+		glUniform3i(m_locMatSrc, matSrc(D3DRS_DIFFUSEMATERIALSOURCE),
+		            matSrc(D3DRS_AMBIENTMATERIALSOURCE), matSrc(D3DRS_EMISSIVEMATERIALSOURCE));
+		glUniform3f(m_locMatAmbient, m_material.Ambient.r, m_material.Ambient.g, m_material.Ambient.b);
+		glUniform3f(m_locMatEmissive, m_material.Emissive.r, m_material.Emissive.g, m_material.Emissive.b);
+		// ambient-сумма: глобальный RS_AMBIENT + Σ Ambient включённых источников
 		const DWORD ambRS = m_rs[D3DRS_AMBIENT];
-		float ar = ((ambRS >> 16) & 0xFF) / 255.0f, ag = ((ambRS >> 8) & 0xFF) / 255.0f, ab = (ambRS & 0xFF) / 255.0f;
-		float base[3] = {
-			m_material.Emissive.r + ar * m_material.Ambient.r,
-			m_material.Emissive.g + ag * m_material.Ambient.g,
-			m_material.Emissive.b + ab * m_material.Ambient.b,
+		float ambSum[3] = {
+			((ambRS >> 16) & 0xFF) / 255.0f,
+			((ambRS >> 8) & 0xFF) / 255.0f,
+			(ambRS & 0xFF) / 255.0f,
 		};
 		float posdir[16] = {}, cols[12] = {}, atts[16] = {};
 		int n = 0;
 		for (int i = 0; i < 4 && n < 4; ++i) {
 			if (!(m_lightMask & (1u << i))) continue;
 			const D3DLIGHT8 &lt = m_lights[i];
-			base[0] += lt.Ambient.r * m_material.Ambient.r;
-			base[1] += lt.Ambient.g * m_material.Ambient.g;
-			base[2] += lt.Ambient.b * m_material.Ambient.b;
+			ambSum[0] += lt.Ambient.r;
+			ambSum[1] += lt.Ambient.g;
+			ambSum[2] += lt.Ambient.b;
 			if (lt.Type == D3DLIGHT_DIRECTIONAL) {
 				const float len = sqrtf(lt.Direction.x * lt.Direction.x + lt.Direction.y * lt.Direction.y + lt.Direction.z * lt.Direction.z);
 				const float inv = len > 0.0f ? 1.0f / len : 0.0f;
@@ -449,14 +468,12 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 			cols[n * 3 + 2] = lt.Diffuse.b;
 			++n;
 		}
-		glUniform3fv(m_locBaseCol, 1, base);
+		glUniform3fv(m_locAmbSum, 1, ambSum);
 		glUniform1i(m_locNumLights, n);
 		glUniform4fv(m_locLightPos, 4, posdir);
 		glUniform3fv(m_locLightCol, 4, cols);
 		glUniform4fv(m_locLightAtt, 4, atts);
 		glUniform4f(m_locMatDiffuse, m_material.Diffuse.r, m_material.Diffuse.g, m_material.Diffuse.b, m_material.Diffuse.a);
-		// D3D-дефолты COLORVERTEX=TRUE, DIFFUSEMATERIALSOURCE=COLOR1: вершинный diffuse, если он есть в FVF
-		glUniform1i(m_locUseVtxDif, (L.diffuseOffset >= 0) ? 1 : 0);
 	} else {
 		glDisableVertexAttribArray(1);
 	}
@@ -526,6 +543,51 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 		glUniform4f(m_locTFactor,
 		            ((key.tf >> 16) & 0xFF) / 255.0f, ((key.tf >> 8) & 0xFF) / 255.0f,
 		            (key.tf & 0xFF) / 255.0f, ((key.tf >> 24) & 0xFF) / 255.0f);
+	}
+
+	// Форензик-дамп текущего draw (включается файлом gx_diag.txt, см. gx_diag_poll)
+	if (m_diagFile && m_diagFrames > 0) {
+		fprintf(m_diagFile,
+		        "f=%d d=%d fvf=%05lX st=%u rhw=%d ze=%lu zw=%lu zf=%lu zb=%lu be=%lu b=%lu/%lu "
+		        "at=%lu:%lu:%lu cw=%lX lit=%d cv=%lu ms=%lu%lu%lu tf=%08lX "
+		        "c0=%lu:%lu,%lu,%lu a0=%lu:%lu,%lu c1=%lu:%lu,%lu,%lu a1=%lu:%lu,%lu "
+		        "tci=%lX/%lX ttf=%lu/%lu",
+		        m_frameNo, m_drawNo, (unsigned long)m_fvf, effStride, L.rhw ? 1 : 0,
+		        (unsigned long)m_rs[D3DRS_ZENABLE], (unsigned long)m_rs[D3DRS_ZWRITEENABLE],
+		        (unsigned long)m_rs[D3DRS_ZFUNC], (unsigned long)m_rs[D3DRS_ZBIAS],
+		        (unsigned long)m_rs[D3DRS_ALPHABLENDENABLE],
+		        (unsigned long)m_rs[D3DRS_SRCBLEND], (unsigned long)m_rs[D3DRS_DESTBLEND],
+		        (unsigned long)m_rs[D3DRS_ALPHATESTENABLE], (unsigned long)m_rs[D3DRS_ALPHAFUNC],
+		        (unsigned long)(m_rs[D3DRS_ALPHAREF] & 0xFF),
+		        (unsigned long)m_rs[D3DRS_COLORWRITEENABLE], lighting ? 1 : 0,
+		        (unsigned long)m_rs[D3DRS_COLORVERTEX],
+		        (unsigned long)m_rs[D3DRS_DIFFUSEMATERIALSOURCE],
+		        (unsigned long)m_rs[D3DRS_AMBIENTMATERIALSOURCE],
+		        (unsigned long)m_rs[D3DRS_EMISSIVEMATERIALSOURCE],
+		        (unsigned long)m_rs[D3DRS_TEXTUREFACTOR],
+		        (unsigned long)m_tss[0][D3DTSS_COLOROP], (unsigned long)m_tss[0][D3DTSS_COLORARG1],
+		        (unsigned long)m_tss[0][D3DTSS_COLORARG2], (unsigned long)m_tss[0][D3DTSS_COLORARG0],
+		        (unsigned long)m_tss[0][D3DTSS_ALPHAOP], (unsigned long)m_tss[0][D3DTSS_ALPHAARG1],
+		        (unsigned long)m_tss[0][D3DTSS_ALPHAARG2],
+		        (unsigned long)m_tss[1][D3DTSS_COLOROP], (unsigned long)m_tss[1][D3DTSS_COLORARG1],
+		        (unsigned long)m_tss[1][D3DTSS_COLORARG2], (unsigned long)m_tss[1][D3DTSS_COLORARG0],
+		        (unsigned long)m_tss[1][D3DTSS_ALPHAOP], (unsigned long)m_tss[1][D3DTSS_ALPHAARG1],
+		        (unsigned long)m_tss[1][D3DTSS_ALPHAARG2],
+		        (unsigned long)m_tss[0][D3DTSS_TEXCOORDINDEX], (unsigned long)m_tss[1][D3DTSS_TEXCOORDINDEX],
+		        (unsigned long)m_tss[0][D3DTSS_TEXTURETRANSFORMFLAGS], (unsigned long)m_tss[1][D3DTSS_TEXTURETRANSFORMFLAGS]);
+		for (int st = 0; st < 2; ++st) {
+			if (m_tex[st])
+				fprintf(m_diagFile, " t%d=%p:%ux%u:f%d:gl%u:um%X", st, (void *)m_tex[st],
+				        m_tex[st]->gx_width(), m_tex[st]->gx_height(), m_tex[st]->gx_format(),
+				        m_tex[st]->gx_gl(), m_tex[st]->gx_uploaded());
+			else
+				fprintf(m_diagFile, " t%d=0", st);
+		}
+		fprintf(m_diagFile, " w=%.1f,%.1f,%.1f md=%.2f,%.2f,%.2f,%.2f me=%.2f,%.2f,%.2f\n",
+		        m_world._41, m_world._42, m_world._43,
+		        m_material.Diffuse.r, m_material.Diffuse.g, m_material.Diffuse.b, m_material.Diffuse.a,
+		        m_material.Emissive.r, m_material.Emissive.g, m_material.Emissive.b);
+		++m_drawNo;
 	}
 	return true;
 }
@@ -692,6 +754,18 @@ HRESULT GXDevice::SetRenderState(D3DRENDERSTATETYPE state, DWORD value)
 	}
 	case D3DRS_STENCILWRITEMASK:
 		glStencilMask(value);
+		break;
+	case D3DRS_ZBIAS:
+		// Декали (следы снарядов), волны/пена берега (W3DWaterTracks) рисуются
+		// поверх коллинеарной геометрии с ZBIAS>0. GL-эквивалент — polygon offset
+		// К КАМЕРЕ (отрицательный). Шаг ~256 единиц depth-буфера ≈ грубости
+		// D3D8-железа (~2^-16 на шаг); slope -1 спасает декали на склонах.
+		if (value) {
+			glEnable(GL_POLYGON_OFFSET_FILL);
+			glPolygonOffset(-1.0f, -(float)value * 256.0f);
+		} else {
+			glDisable(GL_POLYGON_OFFSET_FILL);
+		}
 		break;
 	case D3DRS_CULLMODE:
 		if (value == D3DCULL_NONE) {

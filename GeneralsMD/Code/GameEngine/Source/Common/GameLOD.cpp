@@ -496,6 +496,19 @@ StaticGameLODLevel GameLODManager::getRecommendedStaticLODLevel()
 	//Check if we have never done the test on current system
 	if (m_idealDetailLevel == STATIC_GAME_LOD_UNKNOWN)
 	{
+#if defined(__ANDROID__)
+		// GX-GLES: таблицы пресетов знают только десктопные CPU/GPU 2003 года —
+		// на Android всегда выходил Low (без волн/пены берега, с урезанными
+		// частицами и texture reduction, от которого GLES-бэкенд сэмплит
+		// неполные текстуры чёрным). Современный мобильный чип тянет High.
+		m_idealDetailLevel = STATIC_GAME_LOD_HIGH;
+		OptionPreferences androidPref;
+		androidPref["IdealStaticGameLOD"] = getStaticGameLODLevelName(m_idealDetailLevel);
+		if (getStaticLODLevel() == STATIC_GAME_LOD_UNKNOWN)
+			androidPref["StaticGameLOD"] = getStaticGameLODLevelName(m_idealDetailLevel);
+		androidPref.write();
+		return m_idealDetailLevel;
+#endif
 		//search all our presets for matching hardware
 		m_idealDetailLevel = STATIC_GAME_LOD_LOW;
 
