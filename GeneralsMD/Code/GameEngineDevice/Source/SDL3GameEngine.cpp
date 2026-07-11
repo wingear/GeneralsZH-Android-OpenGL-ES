@@ -48,6 +48,9 @@
 #include "StdDevice/Common/StdLocalFileSystem.h"
 #include "StdDevice/Common/StdBIGFileSystem.h"
 #include "Common/GlobalData.h"
+#include "GameClient/View.h"
+#include "GameClient/Display.h"
+#include "GameLogic/GameLogic.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <cstdio>
@@ -144,11 +147,14 @@ static bool SDLCALL iosLifecycleWatcher(void *userdata, SDL_Event *event)
 // path real mice use. The same SDL_EVENT_FINGER_* events fire on iOS (UIKit)
 // and Android (MotionEvent), so this state machine is shared verbatim.
 //
-// Gestures (matching the game's stock control scheme, which is LMB-centric):
-//   1 finger tap/drag     -> left button click / drag (select, command, drag-box)
-//   1 finger long-press   -> right button click (deselect), if finger stays put
-//   2 finger drag         -> right-button drag at the centroid (camera scroll)
-//   2 finger pinch        -> mouse wheel (camera zoom)
+// Gestures (мобильная схема «карта под пальцем»):
+//   1 finger tap           -> левый клик (выбор юнита / команда / кнопки UI)
+//   1 finger drag (мир)    -> ПАНОРАМА карты, карта следует за пальцем 1:1
+//   1 finger drag (над UI) -> LMB-драг (скроллбары, списки)
+//   двойной тап + удержание-> LMB-рамка выделения (drag-box)
+//   1 finger long-press    -> правый клик (deselect), если палец неподвижен
+//   2 fingers drag         -> панорама (как одним пальцем)
+//   2 fingers pinch        -> mouse wheel (зум камеры)
 // ---------------------------------------------------------------------------
 namespace {
 
@@ -156,9 +162,11 @@ struct TouchState {
 	enum Phase {
 		IDLE,        // no fingers tracked
 		PENDING,     // finger1 down, gesture identity not yet known, nothing sent
-		DRAGGING,    // finger1 drag in progress, LMB held
+		UI_DRAG,     // LMB-драг по UI (скроллбары/списки), LMB held
+		PANNING,     // однопальцевая панорама карты (без кнопок мыши)
+		SELECTING,   // рамка выделения после двойного тапа, LMB held
 		LONGPRESSED, // long-press fired (RMB click sent), swallow until lift
-		PAN          // two-finger camera pan, RMB held
+		PAN2         // двухпальцевая панорама + pinch-зум (без кнопок мыши)
 	};
 
 	Phase phase = IDLE;
@@ -166,17 +174,63 @@ struct TouchState {
 	SDL_FingerID finger2 = 0;
 	float downX = 0.0f, downY = 0.0f;   // finger1 down position (window points)
 	float lastX = 0.0f, lastY = 0.0f;   // finger1 latest position
-	float panX = 0.0f, panY = 0.0f;     // pan centroid
+	float panX = 0.0f, panY = 0.0f;     // pan centroid (PAN2) / прошлая позиция (PANNING)
 	float pinchDist = 0.0f;             // finger distance at last wheel step
 	Uint64 downTicks = 0;
 	float f1x = 0.0f, f1y = 0.0f, f2x = 0.0f, f2y = 0.0f; // normalized per finger
+	// двойной тап
+	float lastTapX = -1000.0f, lastTapY = -1000.0f;
+	Uint64 lastTapUpTicks = 0;
 };
 
 TouchState s_touch;
 
 const Uint64 LONG_PRESS_MS = 600;
+const Uint64 DOUBLE_TAP_MS = 350;      // окно второго тапа для режима выделения
+const float DOUBLE_TAP_RADIUS_PX = 64.0f;
 const float PINCH_STEP_RATIO = 0.06f;  // 6% distance change per wheel tick
 const float TAP_DEAD_ZONE_PX = 8.0f;   // jitter below this keeps a tap a tap
+
+// Панорама разрешена только в реальной партии (не в shell-меню, где камерой
+// правят скрипты) и только если жест начался НЕ над окном интерфейса.
+bool gxWorldPanAllowed()
+{
+	return TheTacticalView != nullptr && TheGameLogic != nullptr &&
+	       TheGameLogic->isInGame() && !TheGameLogic->isInShellGame();
+}
+
+bool gxPointOverUI(float px, float py, int winW, int winH)
+{
+	if (TheWindowManager == nullptr || TheDisplay == nullptr || winW <= 0 || winH <= 0)
+		return true;   // GUI ещё не готов — ведём себя консервативно (как UI)
+	const Int gx = (Int)(px * (float)TheDisplay->getWidth() / (float)winW);
+	const Int gy = (Int)(py * (float)TheDisplay->getHeight() / (float)winH);
+	return TheWindowManager->getWindowUnderCursor(gx, gy) != nullptr;
+}
+
+// Панорама «точка мира остаётся под пальцем»: обе позиции пальца проецируются
+// на террейн, камера смещается на разницу. Точное 1:1 на любом зуме.
+void gxPanBetween(float fromXpx, float fromYpx, float toXpx, float toYpx, int winW, int winH)
+{
+	if (TheTacticalView == nullptr || TheDisplay == nullptr || winW <= 0 || winH <= 0)
+		return;
+	const float sx = (float)TheDisplay->getWidth() / (float)winW;
+	const float sy = (float)TheDisplay->getHeight() / (float)winH;
+	ICoord2D sFrom, sTo;
+	sFrom.x = (Int)(fromXpx * sx);
+	sFrom.y = (Int)(fromYpx * sy);
+	sTo.x = (Int)(toXpx * sx);
+	sTo.y = (Int)(toYpx * sy);
+	Coord3D wFrom, wTo;
+	TheTacticalView->screenToTerrain(&sFrom, &wFrom);
+	TheTacticalView->screenToTerrain(&sTo, &wTo);
+	const Coord3D &cur = TheTacticalView->getPosition();
+	Coord3D p;
+	p.x = cur.x + (wFrom.x - wTo.x);
+	p.y = cur.y + (wFrom.y - wTo.y);
+	p.z = 0.0f;   // z на земле → lookAt идёт простым путём (setPosition + recalc)
+	TheTacticalView->lookAt(&p);
+}
 
 void sendSyntheticMouse(SDL3Mouse *mouse, SDL_Window *window, Uint32 type,
                         float x, float y, Uint8 button = 0, float wheelY = 0.0f)
@@ -215,17 +269,15 @@ void sendSyntheticMouse(SDL3Mouse *mouse, SDL_Window *window, Uint32 type,
 	mouse->addSDLEvent(&ev);
 }
 
-void beginPan(SDL3Mouse *mouse, SDL_Window *window, int winW, int winH)
+void beginPan2(int winW, int winH)
 {
+	// Двухпальцевый жест: панорама по центроиду + pinch-зум. Кнопки мыши не трогаем.
 	s_touch.panX = (s_touch.f1x + s_touch.f2x) * 0.5f * (float)winW;
 	s_touch.panY = (s_touch.f1y + s_touch.f2y) * 0.5f * (float)winH;
 	const float dx = (s_touch.f1x - s_touch.f2x) * (float)winW;
 	const float dy = (s_touch.f1y - s_touch.f2y) * (float)winH;
 	s_touch.pinchDist = SDL_sqrtf(dx * dx + dy * dy);
-	sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, s_touch.panX, s_touch.panY);
-	sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_DOWN,
-	                   s_touch.panX, s_touch.panY, SDL_BUTTON_RIGHT);
-	s_touch.phase = TouchState::PAN;
+	s_touch.phase = TouchState::PAN2;
 }
 
 void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &event)
@@ -238,54 +290,60 @@ void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &eve
 	switch (event.type) {
 	case SDL_EVENT_FINGER_DOWN:
 		if (s_touch.phase == TouchState::IDLE) {
-			// Defer all BUTTON output: a finger landing could become a tap, a
-			// drag-box, a long-press, or the first finger of a camera pan. A
-			// premature LMB down+up is a real click to the game (e.g. it sets a
-			// rally point when a production building is selected).
 			s_touch.finger1 = event.tfinger.fingerID;
-			s_touch.phase = TouchState::PENDING;
 			s_touch.downX = s_touch.lastX = px;
 			s_touch.downY = s_touch.lastY = py;
 			s_touch.f1x = event.tfinger.x;
 			s_touch.f1y = event.tfinger.y;
 			s_touch.downTicks = SDL_GetTicks();
-			// Move the cursor to the touch point NOW (motion clicks nothing, so the
-			// deferred-tap protection is intact). This lets the GUI process hover
-			// over the next frame(s) before the tap commits — hover-driven widgets
-			// (e.g. the Generals Challenge general buttons, which are checkboxes
-			// that ignore a click unless WIN_STATE_HILITED was set by a prior
-			// mouse-enter) then accept the click. Real mice hover before clicking;
-			// without this, a synthetic tap teleports + clicks in one instant and
-			// the widget is never hilited, so only the default/first item responds.
-			sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, px, py);
+
+			// Двойной тап + удержание = режим выделения: второй палец лёг рядом
+			// вскоре после чистого тапа. LMB прижимается СРАЗУ в точке касания —
+			// движение растит рамку; мгновенный отпуск без движения читается
+			// движком как второй клик двойного клика (выбор всех юнитов типа).
+			const bool doubleTap =
+				(SDL_GetTicks() - s_touch.lastTapUpTicks) <= DOUBLE_TAP_MS &&
+				SDL_fabsf(px - s_touch.lastTapX) + SDL_fabsf(py - s_touch.lastTapY) <= DOUBLE_TAP_RADIUS_PX;
+			if (doubleTap) {
+				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, px, py);
+				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_DOWN, px, py, SDL_BUTTON_LEFT);
+				s_touch.phase = TouchState::SELECTING;
+				s_touch.lastTapUpTicks = 0;   // тройной тап не должен зациклить режим
+			} else {
+				// Defer all BUTTON output: a finger landing could become a tap, a
+				// pan, a long-press, or the first finger of a two-finger gesture.
+				s_touch.phase = TouchState::PENDING;
+				// Hover-подсветка виджетов до коммита тапа (см. Challenge-кнопки).
+				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, px, py);
+			}
 		}
-		else if (s_touch.phase == TouchState::PENDING) {
-			// Second finger before the first committed to anything: pure pan,
-			// no left-click ever happened.
+		else if (s_touch.phase == TouchState::PENDING || s_touch.phase == TouchState::PANNING) {
+			// Второй палец: чистый двухпальцевый жест, кликов не было.
 			s_touch.finger2 = event.tfinger.fingerID;
 			s_touch.f2x = event.tfinger.x;
 			s_touch.f2y = event.tfinger.y;
-			beginPan(mouse, window, winW, winH);
+			beginPan2(winW, winH);
 		}
-		else if (s_touch.phase == TouchState::DRAGGING) {
-			// Second finger during a live drag: finish the drag-box, then pan.
+		else if (s_touch.phase == TouchState::UI_DRAG || s_touch.phase == TouchState::SELECTING) {
+			// Второй палец при зажатом LMB: завершить драг/рамку, перейти в пан.
 			s_touch.finger2 = event.tfinger.fingerID;
 			s_touch.f2x = event.tfinger.x;
 			s_touch.f2y = event.tfinger.y;
 			sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_UP,
 			                   s_touch.lastX, s_touch.lastY, SDL_BUTTON_LEFT);
-			beginPan(mouse, window, winW, winH);
+			beginPan2(winW, winH);
 		}
-		// LONGPRESSED / PAN with extra fingers: ignored
+		// LONGPRESSED / PAN2 with extra fingers: ignored
 		break;
 
-	case SDL_EVENT_FINGER_MOTION:
+	case SDL_EVENT_FINGER_MOTION: {
+		const float prevX = s_touch.lastX, prevY = s_touch.lastY;
 		if (event.tfinger.fingerID == s_touch.finger1) {
 			s_touch.f1x = event.tfinger.x;
 			s_touch.f1y = event.tfinger.y;
 			s_touch.lastX = px;
 			s_touch.lastY = py;
-		} else if (s_touch.phase == TouchState::PAN && event.tfinger.fingerID == s_touch.finger2) {
+		} else if (s_touch.phase == TouchState::PAN2 && event.tfinger.fingerID == s_touch.finger2) {
 			s_touch.f2x = event.tfinger.x;
 			s_touch.f2y = event.tfinger.y;
 		} else {
@@ -295,22 +353,33 @@ void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &eve
 		if (s_touch.phase == TouchState::PENDING && event.tfinger.fingerID == s_touch.finger1) {
 			const float moved = SDL_fabsf(px - s_touch.downX) + SDL_fabsf(py - s_touch.downY);
 			if (moved >= TAP_DEAD_ZONE_PX) {
-				// Commit to a drag: anchor the LMB at the original touch point so
-				// drag-boxes start where the finger first landed.
-				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, s_touch.downX, s_touch.downY);
-				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_DOWN,
-				                   s_touch.downX, s_touch.downY, SDL_BUTTON_LEFT);
-				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, px, py);
-				s_touch.phase = TouchState::DRAGGING;
+				// Коммит жеста: над миром — панорама (карта под пальцем),
+				// над интерфейсом/в меню — прежний LMB-драг (скроллбары, списки).
+				if (gxWorldPanAllowed() && !gxPointOverUI(s_touch.downX, s_touch.downY, winW, winH)) {
+					s_touch.phase = TouchState::PANNING;
+					gxPanBetween(s_touch.downX, s_touch.downY, px, py, winW, winH);
+				} else {
+					sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, s_touch.downX, s_touch.downY);
+					sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_DOWN,
+					                   s_touch.downX, s_touch.downY, SDL_BUTTON_LEFT);
+					sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, px, py);
+					s_touch.phase = TouchState::UI_DRAG;
+				}
 			}
 		}
-		else if (s_touch.phase == TouchState::DRAGGING && event.tfinger.fingerID == s_touch.finger1) {
+		else if (s_touch.phase == TouchState::PANNING && event.tfinger.fingerID == s_touch.finger1) {
+			// Курсор не двигаем: палец у кромки не должен включать edge-скролл.
+			gxPanBetween(prevX, prevY, px, py, winW, winH);
+		}
+		else if ((s_touch.phase == TouchState::UI_DRAG || s_touch.phase == TouchState::SELECTING) &&
+		         event.tfinger.fingerID == s_touch.finger1) {
 			sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, px, py);
 		}
-		else if (s_touch.phase == TouchState::PAN) {
+		else if (s_touch.phase == TouchState::PAN2) {
 			const float cx = (s_touch.f1x + s_touch.f2x) * 0.5f * (float)winW;
 			const float cy = (s_touch.f1y + s_touch.f2y) * 0.5f * (float)winH;
-			sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, cx, cy);
+			if (gxWorldPanAllowed())
+				gxPanBetween(s_touch.panX, s_touch.panY, cx, cy, winW, winH);
 			s_touch.panX = cx;
 			s_touch.panY = cy;
 
@@ -329,11 +398,12 @@ void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &eve
 			}
 		}
 		break;
+	}
 
 	case SDL_EVENT_FINGER_UP:
 	case SDL_EVENT_FINGER_CANCELED:
 		if (event.tfinger.fingerID != s_touch.finger1 &&
-		    !(s_touch.phase == TouchState::PAN && event.tfinger.fingerID == s_touch.finger2)) {
+		    !(s_touch.phase == TouchState::PAN2 && event.tfinger.fingerID == s_touch.finger2)) {
 			break;
 		}
 		switch (s_touch.phase) {
@@ -350,14 +420,27 @@ void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &eve
 				                   s_touch.downX, s_touch.downY, SDL_BUTTON_LEFT);
 				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_UP,
 				                   s_touch.downX, s_touch.downY, SDL_BUTTON_LEFT);
+				// запомнить тап: следующий рядом и вскоре = режим выделения
+				s_touch.lastTapX = s_touch.downX;
+				s_touch.lastTapY = s_touch.downY;
+				s_touch.lastTapUpTicks = SDL_GetTicks();
 				break;
-			case TouchState::DRAGGING:
+			case TouchState::UI_DRAG:
+			case TouchState::SELECTING:
 				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_UP, px, py, SDL_BUTTON_LEFT);
 				break;
-			case TouchState::PAN:
-				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_UP,
-				                   s_touch.panX, s_touch.panY, SDL_BUTTON_RIGHT);
-				break;
+			case TouchState::PAN2:
+				// Один палец поднят — продолжаем панораму оставшимся.
+				if (event.tfinger.fingerID == s_touch.finger1) {
+					s_touch.finger1 = s_touch.finger2;
+					s_touch.f1x = s_touch.f2x;
+					s_touch.f1y = s_touch.f2y;
+				}
+				s_touch.lastX = s_touch.f1x * (float)winW;
+				s_touch.lastY = s_touch.f1y * (float)winH;
+				s_touch.finger2 = 0;
+				s_touch.phase = TouchState::PANNING;
+				return;   // не сбрасывать в IDLE
 			default:
 				break;
 		}
