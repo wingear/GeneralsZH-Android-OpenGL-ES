@@ -126,8 +126,10 @@ uniform vec3 uBaseCol;
 uniform vec4 uMatDiffuse;
 uniform bool uUseVtxDif;
 uniform int uNumLights;
-uniform vec3 uLightDir[3];
-uniform vec3 uLightCol[3];
+// xyz: направление (dir) или мировая позиция (point); w: 0=directional, 1=point
+uniform vec4 uLightPos[4];
+uniform vec3 uLightCol[4];
+uniform vec4 uLightAtt[4];   // a0, a1, a2, range (point)
 out vec4 vColor;
 out vec2 vUV0;
 out vec2 vUV1;
@@ -145,17 +147,41 @@ void main() {
 	if (uLighting) {
 		if (!uUseVtxDif) dif = uMatDiffuse;
 		vec3 n = normalize(mat3(uWorld) * aNormal);
+		vec3 wpos = (uWorld * vec4(aPos.xyz, 1.0)).xyz;
 		vec3 c = uBaseCol;
-		for (int i = 0; i < uNumLights; ++i)
-			c += uLightCol[i] * max(dot(n, -uLightDir[i]), 0.0) * dif.rgb;
+		for (int i = 0; i < uNumLights; ++i) {
+			vec3 ldir;
+			float atten = 1.0;
+			if (uLightPos[i].w > 0.5) {          // point
+				vec3 toL = uLightPos[i].xyz - wpos;
+				float d = length(toL);
+				ldir = toL / max(d, 1e-4);
+				vec4 A = uLightAtt[i];
+				atten = d <= A.w ? 1.0 / max(A.x + A.y * d + A.z * d * d, 1e-4) : 0.0;
+			} else {                              // directional
+				ldir = -uLightPos[i].xyz;
+			}
+			c += uLightCol[i] * (max(dot(n, ldir), 0.0) * atten) * dif.rgb;
+		}
 		vColor = vec4(clamp(c, 0.0, 1.0), dif.a);
 	} else {
 		vColor = dif;
 	}
-	vec4 s0 = uUVSrc.x == 2 ? (uWV * vec4(aPos.xyz, 1.0))
-	        : vec4(uUVSrc.x == 1 ? aUV1 : aUV0, 0.0, 1.0);
-	vec4 s1 = uUVSrc.y == 2 ? (uWV * vec4(aPos.xyz, 1.0))
-	        : vec4(uUVSrc.y == 1 ? aUV1 : aUV0, 0.0, 1.0);
+	// Источники UV: 0/1 = наборы координат, 2 = camera-space позиция (шрауд/облака),
+	// 3 = camera-space вектор отражения (вода), 4 = camera-space нормаль.
+	vec4 s0, s1;
+	{
+		vec3 vpos = (uWV * vec4(aPos.xyz, 1.0)).xyz;
+		vec3 vnorm = normalize(mat3(uWV) * aNormal);
+		s0 = uUVSrc.x == 2 ? vec4(vpos, 1.0)
+		   : uUVSrc.x == 3 ? vec4(reflect(normalize(vpos), vnorm), 1.0)
+		   : uUVSrc.x == 4 ? vec4(vnorm, 1.0)
+		   : vec4(uUVSrc.x == 1 ? aUV1 : aUV0, 0.0, 1.0);
+		s1 = uUVSrc.y == 2 ? vec4(vpos, 1.0)
+		   : uUVSrc.y == 3 ? vec4(reflect(normalize(vpos), vnorm), 1.0)
+		   : uUVSrc.y == 4 ? vec4(vnorm, 1.0)
+		   : vec4(uUVSrc.y == 1 ? aUV1 : aUV0, 0.0, 1.0);
+	}
 	vUV0 = (uUVMat0 * s0).xy;
 	vUV1 = (uUVMat1 * s1).xy;
 }
@@ -305,8 +331,9 @@ bool GXDevice::gx_ensure_program()
 	m_locMatDiffuse = glGetUniformLocation(m_prog, "uMatDiffuse");
 	m_locUseVtxDif  = glGetUniformLocation(m_prog, "uUseVtxDif");
 	m_locNumLights  = glGetUniformLocation(m_prog, "uNumLights");
-	m_locLightDir   = glGetUniformLocation(m_prog, "uLightDir");
+	m_locLightPos   = glGetUniformLocation(m_prog, "uLightPos");
 	m_locLightCol   = glGetUniformLocation(m_prog, "uLightCol");
+	m_locLightAtt   = glGetUniformLocation(m_prog, "uLightAtt");
 	m_locTFactor    = glGetUniformLocation(m_prog, "uTFactor");
 	m_locWV         = glGetUniformLocation(m_prog, "uWV");
 	m_locUVSrc      = glGetUniformLocation(m_prog, "uUVSrc");
@@ -353,14 +380,11 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 	for (int st = 0; st < 2; ++st) {
 		const DWORD tci = m_tss[st][D3DTSS_TEXCOORDINDEX];
 		const DWORD tciFlags = tci & 0xFFFF0000u;
-		if (tciFlags == D3DTSS_TCI_CAMERASPACEPOSITION) {
-			uvSrc[st] = 2;
-		} else {
-			if (tciFlags) {
-				static bool warned = false;
-				if (!warned) { GXWARN("texgen TCI 0x%lx не поддержан", (unsigned long)tciFlags); warned = true; }
-			}
-			uvSrc[st] = (int)(tci & 0xFFFF) ? 1 : 0;
+		switch (tciFlags) {
+		case D3DTSS_TCI_CAMERASPACEPOSITION:         uvSrc[st] = 2; break;
+		case D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR: uvSrc[st] = 3; break;   // вода
+		case D3DTSS_TCI_CAMERASPACENORMAL:           uvSrc[st] = 4; break;
+		default:                                     uvSrc[st] = (int)(tci & 0xFFFF) ? 1 : 0; break;
 		}
 		const bool useMat = m_tss[st][D3DTSS_TEXTURETRANSFORMFLAGS] != 0;
 		glUniformMatrix4fv(m_locUVMat[st], 1, GL_FALSE, useMat ? &m_texMat[st]._11 : kIdentity);
@@ -395,20 +419,31 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 			m_material.Emissive.g + ag * m_material.Ambient.g,
 			m_material.Emissive.b + ab * m_material.Ambient.b,
 		};
-		float dirs[9] = {}, cols[9] = {};
+		float posdir[16] = {}, cols[12] = {}, atts[16] = {};
 		int n = 0;
-		for (int i = 0; i < 4 && n < 3; ++i) {
+		for (int i = 0; i < 4 && n < 4; ++i) {
 			if (!(m_lightMask & (1u << i))) continue;
 			const D3DLIGHT8 &lt = m_lights[i];
 			base[0] += lt.Ambient.r * m_material.Ambient.r;
 			base[1] += lt.Ambient.g * m_material.Ambient.g;
 			base[2] += lt.Ambient.b * m_material.Ambient.b;
-			if (lt.Type != D3DLIGHT_DIRECTIONAL) continue;   // point/spot — позже (G4)
-			const float len = sqrtf(lt.Direction.x * lt.Direction.x + lt.Direction.y * lt.Direction.y + lt.Direction.z * lt.Direction.z);
-			const float inv = len > 0.0f ? 1.0f / len : 0.0f;
-			dirs[n * 3 + 0] = lt.Direction.x * inv;
-			dirs[n * 3 + 1] = lt.Direction.y * inv;
-			dirs[n * 3 + 2] = lt.Direction.z * inv;
+			if (lt.Type == D3DLIGHT_DIRECTIONAL) {
+				const float len = sqrtf(lt.Direction.x * lt.Direction.x + lt.Direction.y * lt.Direction.y + lt.Direction.z * lt.Direction.z);
+				const float inv = len > 0.0f ? 1.0f / len : 0.0f;
+				posdir[n * 4 + 0] = lt.Direction.x * inv;
+				posdir[n * 4 + 1] = lt.Direction.y * inv;
+				posdir[n * 4 + 2] = lt.Direction.z * inv;
+				posdir[n * 4 + 3] = 0.0f;
+			} else {   // point (и spot как приближение точечного)
+				posdir[n * 4 + 0] = lt.Position.x;
+				posdir[n * 4 + 1] = lt.Position.y;
+				posdir[n * 4 + 2] = lt.Position.z;
+				posdir[n * 4 + 3] = 1.0f;
+				atts[n * 4 + 0] = lt.Attenuation0;
+				atts[n * 4 + 1] = lt.Attenuation1;
+				atts[n * 4 + 2] = lt.Attenuation2;
+				atts[n * 4 + 3] = lt.Range > 0.0f ? lt.Range : 1e9f;
+			}
 			cols[n * 3 + 0] = lt.Diffuse.r;
 			cols[n * 3 + 1] = lt.Diffuse.g;
 			cols[n * 3 + 2] = lt.Diffuse.b;
@@ -416,8 +451,9 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 		}
 		glUniform3fv(m_locBaseCol, 1, base);
 		glUniform1i(m_locNumLights, n);
-		glUniform3fv(m_locLightDir, 3, dirs);
-		glUniform3fv(m_locLightCol, 3, cols);
+		glUniform4fv(m_locLightPos, 4, posdir);
+		glUniform3fv(m_locLightCol, 4, cols);
+		glUniform4fv(m_locLightAtt, 4, atts);
 		glUniform4f(m_locMatDiffuse, m_material.Diffuse.r, m_material.Diffuse.g, m_material.Diffuse.b, m_material.Diffuse.a);
 		// D3D-дефолты COLORVERTEX=TRUE, DIFFUSEMATERIALSOURCE=COLOR1: вершинный diffuse, если он есть в FVF
 		glUniform1i(m_locUseVtxDif, (L.diffuseOffset >= 0) ? 1 : 0);

@@ -26,8 +26,17 @@ HRESULT GXSurface::GetDesc(D3DSURFACE_DESC *desc)
 HRESULT GXSurface::LockRect(D3DLOCKED_RECT *lr, const RECT *rect, DWORD)
 {
 	if (!lr) return D3DERR_INVALIDCALL;
-	if (m_bits.empty())
+	if (m_bits.empty()) {
+		if (m_released) {
+			static bool warned = false;
+			if (!warned) {
+				GXWARN("re-Lock после освобождения CPU-копии (DXT %ux%u) — данные обнулены", m_desc.Width, m_desc.Height);
+				warned = true;
+			}
+			m_released = false;
+		}
 		m_bits.resize(m_desc.Size);
+	}
 	const UINT pitch = gx_surface_pitch(m_desc.Format, m_desc.Width);
 	uint8_t *base = m_bits.data();
 	if (rect) {
@@ -185,6 +194,12 @@ void GXTexture::gx_upload_level(UINT level)
 	m_dirtyMask &= ~(1u << level);
 	if (level < 32)
 		m_uploadedMask |= (1u << level);
+	// DXT-ассеты грузятся один раз и не перелочиваются — CPU-копию можно отдать
+	// (крупнейший вклад в PSS). Несжатые (шрифты, террейн-страницы) перелочиваются.
+	if (gx_format_info(d.Format).compressed) {
+		std::vector<uint8_t>().swap(s->m_bits);
+		s->m_released = true;
+	}
 	GX_GLCHECK();
 }
 

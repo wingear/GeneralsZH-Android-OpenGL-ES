@@ -49,6 +49,7 @@ public:
 	std::vector<uint8_t> m_bits;   // системная память под LockRect (G1)
 	GXTexture *m_owner = nullptr;  // родительская текстура (для SetRenderTarget→FBO)
 	UINT m_ownerLevel = 0;
+	bool m_released = false;       // CPU-копия отдана после аплоада (DXT)
 
 private:
 	std::atomic<LONG> m_ref{1};
@@ -364,7 +365,8 @@ private:
 	GLint m_locCStage[2] = {-1, -1}, m_locAStage[2] = {-1, -1};
 	GLint m_locAlphaFunc = -1, m_locAlphaRef = -1;
 	GLint m_locWorld = -1, m_locLighting = -1, m_locBaseCol = -1, m_locMatDiffuse = -1;
-	GLint m_locUseVtxDif = -1, m_locNumLights = -1, m_locLightDir = -1, m_locLightCol = -1;
+	GLint m_locUseVtxDif = -1, m_locNumLights = -1;
+	GLint m_locLightPos = -1, m_locLightCol = -1, m_locLightAtt = -1;
 	GLint m_locTFactor = -1;
 	GLint m_locWV = -1, m_locUVSrc = -1, m_locUVMat[2] = {-1, -1};
 	// --- FPS-оверлей (Present) ---
