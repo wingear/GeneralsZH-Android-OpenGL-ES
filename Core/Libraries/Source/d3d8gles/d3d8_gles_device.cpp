@@ -257,6 +257,33 @@ HRESULT GXDevice::CopyRects(IDirect3DSurface8 *srcS, const RECT *rects, UINT rec
 		GXWARN("CopyRects format mismatch %d != %d", (int)src->m_desc.Format, (int)dst->m_desc.Format);
 		return D3DERR_INVALIDCALL;
 	}
+	// Источник — render target (тени-проекции вертолётов и т.п.): контент живёт
+	// на GPU, CPU-копии нет — читаем FBO. Формат RT всегда A8R8G8B8. RT
+	// переиспользуется под каждую тень — копию не кэшируем (сброс в конце).
+	bool srcFromReadback = false;
+	if (src->m_bits.empty() && src->m_owner != nullptr && SDL_GL_GetCurrentContext()) {
+		const GLuint fbo = src->m_owner->gx_ensure_rt();
+		if (fbo && src->m_desc.Format == D3DFMT_A8R8G8B8) {
+			const UINT w = src->m_desc.Width, h = src->m_desc.Height;
+			std::vector<uint8_t> rgba((size_t)w * h * 4);
+			GLint prevFbo = 0;
+			glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+			glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+			glReadPixels(0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+			glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+			// uFlipY=-1 при рендере в FBO кладёт D3D-верх в строку 0 — порядок строк
+			// уже D3D-шный; остаётся RGBA → BGRA (память A8R8G8B8).
+			src->m_bits.resize((size_t)w * h * 4);
+			for (size_t i = 0; i < (size_t)w * h; ++i) {
+				src->m_bits[i * 4 + 0] = rgba[i * 4 + 2];
+				src->m_bits[i * 4 + 1] = rgba[i * 4 + 1];
+				src->m_bits[i * 4 + 2] = rgba[i * 4 + 0];
+				src->m_bits[i * 4 + 3] = rgba[i * 4 + 3];
+			}
+			srcFromReadback = true;
+			GX_GLCHECK();
+		}
+	}
 	if (src->m_bits.empty())
 		return D3D_OK;   // в источнике ничего не рисовали
 	if (dst->m_bits.empty())
@@ -288,5 +315,7 @@ HRESULT GXDevice::CopyRects(IDirect3DSurface8 *srcS, const RECT *rects, UINT rec
 	}
 	if (dst->m_owner)
 		dst->m_owner->gx_upload_level(dst->m_ownerLevel);
+	if (srcFromReadback)
+		std::vector<uint8_t>().swap(src->m_bits);
 	return D3D_OK;
 }

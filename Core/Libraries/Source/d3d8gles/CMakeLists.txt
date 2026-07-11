@@ -15,4 +15,10 @@ target_include_directories(d3d8_gles BEFORE PRIVATE
 )
 target_link_libraries(d3d8_gles PRIVATE SDL3::SDL3 GLESv3 log android)
 target_compile_options(d3d8_gles PRIVATE -fvisibility=hidden)
+# ASan-диагностика heap corruption: бэкенд — главный подозреваемый, инструментируем
+# наравне с движком (core_config он не линкует, поэтому флаги отдельно).
+if(SAGE_ASAN)
+    target_compile_options(d3d8_gles PRIVATE -fsanitize=address -fno-omit-frame-pointer)
+    target_link_options(d3d8_gles PRIVATE -fsanitize=address -shared-libasan)
+endif()
 set_target_properties(d3d8_gles PROPERTIES CXX_STANDARD 20)

@@ -1,6 +1,7 @@
 #include "d3d8_gles.h"
 #include <cmath>
 #include <ctime>
+#include <set>
 
 // Статистика кадра (сбрасывает Present) — числовая диагностика «что рисуется».
 int g_gxDrawCalls = 0;
@@ -215,10 +216,11 @@ in vec2 vUV0;
 in vec2 vUV1;
 out vec4 fragColor;
 vec4 pick(int a, vec4 tex, vec4 cur, vec4 dif) {
-	if (a == 2) return tex;
-	if (a == 0) return dif;
-	if (a == 3) return uTFactor;
-	return cur;
+	int base = a & 0xF;
+	vec4 v = base == 2 ? tex : base == 0 ? dif : base == 3 ? uTFactor : cur;
+	if ((a & 0x20) != 0) v = vec4(v.aaa, v.a);   // D3DTA_ALPHAREPLICATE
+	if ((a & 0x10) != 0) v = vec4(1.0) - v;      // D3DTA_COMPLEMENT
+	return v;
 }
 vec4 stageOp(ivec4 cs, ivec4 as_, vec4 tex, vec4 cur, vec4 dif) {
 	vec4 c1 = pick(cs.y, tex, cur, dif), c2 = pick(cs.z, tex, cur, dif);
@@ -236,7 +238,8 @@ vec4 stageOp(ivec4 cs, ivec4 as_, vec4 tex, vec4 cur, vec4 dif) {
 	         : cs.x == 11 ? c1.rgb + c2.rgb * (1.0 - c1.rgb)
 	         : cs.x == 12 ? mix(c2.rgb, c1.rgb, dif.a)
 	         : cs.x == 13 ? mix(c2.rgb, c1.rgb, tex.a)
-	         : cs.x == 14 ? mix(c2.rgb, c1.rgb, dif.a)
+	         : cs.x == 14 ? mix(c2.rgb, c1.rgb, uTFactor.a)
+	         : cs.x == 16 ? mix(c2.rgb, c1.rgb, cur.a)
 	         : cs.x == 24 ? vec3(4.0 * dot(c1.rgb - 0.5, c2.rgb - 0.5))
 	         : cs.x == 25 ? c0.rgb + c1.rgb * c2.rgb
 	         : cs.x == 26 ? mix(c2.rgb, c1.rgb, c0.rgb)
@@ -247,7 +250,10 @@ vec4 stageOp(ivec4 cs, ivec4 as_, vec4 tex, vec4 cur, vec4 dif) {
 	        : as_.x == 7 ? a1.a + a2.a
 	        : as_.x == 8 ? a1.a + a2.a - 0.5
 	        : as_.x == 10 ? a1.a - a2.a
+	        : as_.x == 12 ? mix(a2.a, a1.a, dif.a)
 	        : as_.x == 13 ? mix(a2.a, a1.a, tex.a)
+	        : as_.x == 14 ? mix(a2.a, a1.a, uTFactor.a)
+	        : as_.x == 16 ? mix(a2.a, a1.a, cur.a)
 	        : cur.a;
 	return vec4(rgb, a);
 }
@@ -517,16 +523,19 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 	glUniform1i(m_locTex1Bound, m_tex[1] ? 1 : 0);
 
 	// Комбайнер/альфа-тест/TCI/TFACTOR — юниформы только при изменении (кэш).
+	// Аргументы несут модификаторы COMPLEMENT (0x10) и ALPHAREPLICATE (0x20) —
+	// pick() в шейдере применяет их честно (сплошные чёрные выжженные пятна
+	// были из-за отрезанного ALPHAREPLICATE: форма — в вершинной альфе).
 	GXUniformKey key;
 	for (int st = 0; st < 2; ++st) {
 		key.c[st][0] = m_tss[st][D3DTSS_COLOROP];
-		key.c[st][1] = m_tss[st][D3DTSS_COLORARG1] & 0xF;
-		key.c[st][2] = m_tss[st][D3DTSS_COLORARG2] & 0xF;
-		key.c[st][3] = m_tss[st][D3DTSS_COLORARG0] & 0xF;
+		key.c[st][1] = m_tss[st][D3DTSS_COLORARG1] & 0x3F;
+		key.c[st][2] = m_tss[st][D3DTSS_COLORARG2] & 0x3F;
+		key.c[st][3] = m_tss[st][D3DTSS_COLORARG0] & 0x3F;
 		key.a[st][0] = m_tss[st][D3DTSS_ALPHAOP];
-		key.a[st][1] = m_tss[st][D3DTSS_ALPHAARG1] & 0xF;
-		key.a[st][2] = m_tss[st][D3DTSS_ALPHAARG2] & 0xF;
-		key.a[st][3] = m_tss[st][D3DTSS_ALPHAARG0] & 0xF;
+		key.a[st][1] = m_tss[st][D3DTSS_ALPHAARG1] & 0x3F;
+		key.a[st][2] = m_tss[st][D3DTSS_ALPHAARG2] & 0x3F;
+		key.a[st][3] = m_tss[st][D3DTSS_ALPHAARG0] & 0x3F;
 	}
 	key.tf = m_rs[D3DRS_TEXTUREFACTOR];
 	key.afunc = m_rs[D3DRS_ALPHATESTENABLE] ? m_rs[D3DRS_ALPHAFUNC] : 0;
@@ -587,6 +596,38 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 		        m_world._41, m_world._42, m_world._43,
 		        m_material.Diffuse.r, m_material.Diffuse.g, m_material.Diffuse.b, m_material.Diffuse.a,
 		        m_material.Emissive.r, m_material.Emissive.g, m_material.Emissive.b);
+		// Содержимое маленьких текстур — на диск (raw RGBA, уровень 0): читаем
+		// GL-текстуру через временный FBO. Разовая выгрузка на GL-id.
+		for (int st = 0; st < 2; ++st) {
+			GXTexture *t = m_tex[st];
+			if (t == nullptr || t->gx_gl() == 0 || t->gx_width() == 0 ||
+			    t->gx_width() > 256 || t->gx_height() > 256)
+				continue;
+			static std::set<GLuint> s_dumped;
+			if (!s_dumped.insert(t->gx_gl()).second)
+				continue;
+			const char *base = SDL_GetAndroidInternalStoragePath();
+			if (base == nullptr)
+				continue;
+			const UINT w = t->gx_width(), h = t->gx_height();
+			std::vector<uint8_t> rgba((size_t)w * h * 4);
+			GLint prevFbo = 0;
+			glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+			GLuint fbo = 0;
+			glGenFramebuffers(1, &fbo);
+			glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->gx_gl(), 0);
+			if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+				glReadPixels(0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+				char path[1024];
+				snprintf(path, sizeof(path), "%s/gxtex_%u_%ux%u.raw", base, t->gx_gl(), w, h);
+				FILE *tf = fopen(path, "wb");
+				if (tf) { fwrite(rgba.data(), 1, rgba.size(), tf); fclose(tf); }
+			}
+			glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+			glDeleteFramebuffers(1, &fbo);
+			while (glGetError() != GL_NO_ERROR) {}   // не портим GX_GLCHECK хвостами
+		}
 		++m_drawNo;
 	}
 	return true;
