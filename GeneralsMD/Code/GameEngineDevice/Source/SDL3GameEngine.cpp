@@ -168,7 +168,6 @@ struct TouchState {
 	enum Phase {
 		IDLE,           // no fingers tracked
 		PENDING,        // finger1 down, gesture identity not yet known, nothing sent
-		TAP_WAIT,       // пальцев нет; клик первого тапа отложен до конца окна двойного
 		SELECT_PENDING, // второй тап прижат: чистый дабл или рамка — решаем
 		UI_DRAG,        // LMB-драг по UI (скроллбары/списки), LMB held
 		PANNING,        // однопальцевая панорама карты (без кнопок мыши)
@@ -179,6 +178,7 @@ struct TouchState {
 		PLACE_ROTATE    // постройка: LMB-якорь, палец2 задаёт угол
 	};
 
+	// (TAP_WAIT удалён: клик тапа уходит мгновенно, двойной тап — поверх него)
 	Phase phase = IDLE;
 	SDL_FingerID finger1 = 0;
 	SDL_FingerID finger2 = 0;
@@ -188,11 +188,11 @@ struct TouchState {
 	float pinchDist = 0.0f;
 	Uint64 downTicks = 0;
 	float f1x = 0.0f, f1y = 0.0f, f2x = 0.0f, f2y = 0.0f; // normalized per finger
-	// отложенный клик первого тапа (TAP_WAIT)
-	float pendClickX = 0.0f, pendClickY = 0.0f;
-	Uint64 tapWaitDeadline = 0;
-	// pinch-зум 1:1
-	float zoomStart = 1.0f, distStart = 0.0f;
+	// последний чистый тап (детект двойного; клик уходит МГНОВЕННО)
+	float lastTapX = -10000.0f, lastTapY = -10000.0f;
+	Uint64 lastTapUpTicks = 0;
+	// pinch-зум 1:1 через фактическую высоту камеры
+	float heightStart = 0.0f, distStart = 0.0f;
 	// последняя позиция пальца2 (PLACE_ROTATE)
 	float last2X = 0.0f, last2Y = 0.0f;
 };
@@ -204,8 +204,6 @@ const Uint64 DOUBLE_TAP_MS = 350;      // окно второго тапа
 const Uint64 SELECT_HOLD_MS = 250;     // удержание второго тапа = рамка
 const float DOUBLE_TAP_RADIUS_PX = 64.0f;
 const float TAP_DEAD_ZONE_PX = 8.0f;   // jitter below this keeps a tap a tap
-const float ZOOM_MIN = 0.05f;          // ограничения прямого setZoom (доля max высоты)
-const float ZOOM_MAX = 1.3f;
 
 // Панорама разрешена только в реальной партии (не в shell-меню, где камерой
 // правят скрипты) и только если жест начался НЕ над окном интерфейса.
@@ -311,18 +309,10 @@ void beginPan2(int winW, int winH)
 	const float dy = (s_touch.f1y - s_touch.f2y) * (float)winH;
 	s_touch.pinchDist = SDL_sqrtf(dx * dx + dy * dy);
 	s_touch.distStart = s_touch.pinchDist;
-	s_touch.zoomStart = TheTacticalView ? TheTacticalView->getZoom() : 1.0f;
+	// ФАКТИЧЕСКАЯ высота камеры (не m_zoom: тот — «желаемое» значение в другой
+	// шкале, из-за рассинхрона зум дёргался на первом же движении пальцев).
+	s_touch.heightStart = TheTacticalView ? TheTacticalView->getHeightAboveGround() : 0.0f;
 	s_touch.phase = TouchState::PAN2;
-}
-
-// Отложенный клик первого тапа (см. TAP_WAIT).
-void gxCommitDeferredTap(SDL3Mouse *mouse, SDL_Window *window)
-{
-	sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, s_touch.pendClickX, s_touch.pendClickY);
-	sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_DOWN,
-	                   s_touch.pendClickX, s_touch.pendClickY, SDL_BUTTON_LEFT);
-	sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_UP,
-	                   s_touch.pendClickX, s_touch.pendClickY, SDL_BUTTON_LEFT);
 }
 
 void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &event)
@@ -334,33 +324,26 @@ void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &eve
 
 	switch (event.type) {
 	case SDL_EVENT_FINGER_DOWN:
-		if (s_touch.phase == TouchState::TAP_WAIT) {
-			// Есть отложенный первый тап. Рядом — кандидат в двойной, далеко —
-			// коммитим старый клик и обрабатываем это касание как новое.
-			const bool nearTap =
-				SDL_fabsf(px - s_touch.pendClickX) + SDL_fabsf(py - s_touch.pendClickY) <= DOUBLE_TAP_RADIUS_PX;
-			if (nearTap) {
-				s_touch.finger1 = event.tfinger.fingerID;
-				s_touch.downX = s_touch.lastX = px;
-				s_touch.downY = s_touch.lastY = py;
-				s_touch.f1x = event.tfinger.x;
-				s_touch.f1y = event.tfinger.y;
-				s_touch.downTicks = SDL_GetTicks();
-				s_touch.phase = TouchState::SELECT_PENDING;   // дабл или рамка — решаем дальше
-				break;
-			}
-			gxCommitDeferredTap(mouse, window);
-			s_touch.phase = TouchState::IDLE;   // и продолжаем как обычный первый палец
-		}
 		if (s_touch.phase == TouchState::IDLE) {
-			// Defer all BUTTON output: a finger landing could become a tap, a
-			// pan, a long-press, or the first finger of a two-finger gesture.
 			s_touch.finger1 = event.tfinger.fingerID;
 			s_touch.downX = s_touch.lastX = px;
 			s_touch.downY = s_touch.lastY = py;
 			s_touch.f1x = event.tfinger.x;
 			s_touch.f1y = event.tfinger.y;
 			s_touch.downTicks = SDL_GetTicks();
+
+			// Второе касание рядом вскоре после чистого тапа по миру → жест
+			// двойного тапа (клик первого уже ушёл мгновенно, как на десктопе).
+			const bool doubleTap = gxWorldPanAllowed() &&
+				(SDL_GetTicks() - s_touch.lastTapUpTicks) <= DOUBLE_TAP_MS &&
+				SDL_fabsf(px - s_touch.lastTapX) + SDL_fabsf(py - s_touch.lastTapY) <= DOUBLE_TAP_RADIUS_PX;
+			if (doubleTap) {
+				s_touch.phase = TouchState::SELECT_PENDING;   // дабл или рамка — решаем дальше
+				s_touch.lastTapUpTicks = 0;   // тройной тап не зацикливает жест
+				break;
+			}
+			// Defer all BUTTON output: a finger landing could become a tap, a
+			// pan, a long-press, or the first finger of a two-finger gesture.
 			s_touch.phase = TouchState::PENDING;
 			// Hover-подсветка виджетов до коммита тапа (см. Challenge-кнопки).
 			sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, px, py);
@@ -394,7 +377,16 @@ void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &eve
 			                   s_touch.lastX, s_touch.lastY, SDL_BUTTON_LEFT);
 			beginPan2(winW, winH);
 		}
-		// LONGPRESSED / PAN2 / PLACE_ROTATE with extra fingers: ignored
+		else if (s_touch.phase == TouchState::PLACE_ROTATE && s_touch.finger2 == 0) {
+			// Пользователь снова коснулся вторым пальцем — продолжаем поворот.
+			s_touch.finger2 = event.tfinger.fingerID;
+			s_touch.f2x = event.tfinger.x;
+			s_touch.f2y = event.tfinger.y;
+			s_touch.last2X = px;
+			s_touch.last2Y = py;
+			sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, px, py);
+		}
+		// LONGPRESSED / PAN2 with extra fingers: ignored
 		break;
 
 	case SDL_EVENT_FINGER_MOTION: {
@@ -467,15 +459,14 @@ void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &eve
 			s_touch.panX = cx;
 			s_touch.panY = cy;
 
-			// pinch-зум 1:1: отношение расстояний пальцев напрямую в setZoom
+			// pinch-зум 1:1: высота камеры обратно пропорциональна расстоянию
+			// пальцев (движок сам клампит при m_zoomLimited)
 			const float dx = (s_touch.f1x - s_touch.f2x) * (float)winW;
 			const float dy = (s_touch.f1y - s_touch.f2y) * (float)winH;
 			const float dist = SDL_sqrtf(dx * dx + dy * dy);
-			if (s_touch.distStart > 1.0f && dist > 1.0f && TheTacticalView != nullptr && gxWorldPanAllowed()) {
-				float z = s_touch.zoomStart * (s_touch.distStart / dist);
-				if (z < ZOOM_MIN) z = ZOOM_MIN;
-				if (z > ZOOM_MAX) z = ZOOM_MAX;
-				TheTacticalView->setZoom(z);
+			if (s_touch.distStart > 1.0f && dist > 1.0f && s_touch.heightStart > 0.0f &&
+			    TheTacticalView != nullptr && gxWorldPanAllowed()) {
+				TheTacticalView->setHeightAboveGround(s_touch.heightStart * (s_touch.distStart / dist));
 			}
 		}
 		break;
@@ -496,39 +487,31 @@ void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &eve
 				if (event.type == SDL_EVENT_FINGER_CANCELED) {
 					break;
 				}
-				// UI/меню — кликаем сразу (кнопкам лаг не нужен). Мир в игре —
-				// откладываем на окно двойного тапа: rally point/приказ уходит
-				// только если второй тап не последовал.
-				if (!gxWorldPanAllowed() || gxPointOverUI(s_touch.downX, s_touch.downY, winW, winH)) {
-					sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, s_touch.downX, s_touch.downY);
-					sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_DOWN,
-					                   s_touch.downX, s_touch.downY, SDL_BUTTON_LEFT);
-					sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_UP,
-					                   s_touch.downX, s_touch.downY, SDL_BUTTON_LEFT);
-					break;
-				}
-				s_touch.pendClickX = s_touch.downX;
-				s_touch.pendClickY = s_touch.downY;
-				s_touch.tapWaitDeadline = SDL_GetTicks() + DOUBLE_TAP_MS;
-				s_touch.phase = TouchState::TAP_WAIT;
-				return;   // фаза выставлена — не сбрасывать в IDLE
+				// Чистый тап: клик МГНОВЕННО (приказы без задержки); двойной тап
+				// строится ПОВЕРХ уже ушедшего первого клика, как на десктопе.
+				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, s_touch.downX, s_touch.downY);
+				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_DOWN,
+				                   s_touch.downX, s_touch.downY, SDL_BUTTON_LEFT);
+				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_UP,
+				                   s_touch.downX, s_touch.downY, SDL_BUTTON_LEFT);
+				s_touch.lastTapX = s_touch.downX;
+				s_touch.lastTapY = s_touch.downY;
+				s_touch.lastTapUpTicks = SDL_GetTicks();
+				break;
 			case TouchState::SELECT_PENDING:
 				if (event.type == SDL_EVENT_FINGER_CANCELED) {
 					break;
 				}
 				// Чистый двойной тап (без движения/удержания):
-				// по юнитам — двойной LMB-клик (все юниты типа);
-				// по пустой земле — RMB-клик (сброс выделения). Первый клик не шлётся.
+				// по юнитам — ещё один LMB-клик (первый уже ушёл → двойной клик,
+				// все юниты типа); по пустой земле — RMB-клик (сброс выделения).
+				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, s_touch.downX, s_touch.downY);
 				if (gxDrawableUnder(s_touch.downX, s_touch.downY, winW, winH)) {
-					sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, s_touch.downX, s_touch.downY);
-					for (int i = 0; i < 2; ++i) {
-						sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_DOWN,
-						                   s_touch.downX, s_touch.downY, SDL_BUTTON_LEFT);
-						sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_UP,
-						                   s_touch.downX, s_touch.downY, SDL_BUTTON_LEFT);
-					}
+					sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_DOWN,
+					                   s_touch.downX, s_touch.downY, SDL_BUTTON_LEFT);
+					sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_UP,
+					                   s_touch.downX, s_touch.downY, SDL_BUTTON_LEFT);
 				} else {
-					sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, s_touch.downX, s_touch.downY);
 					sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_DOWN,
 					                   s_touch.downX, s_touch.downY, SDL_BUTTON_RIGHT);
 					sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_UP,
@@ -551,8 +534,24 @@ void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &eve
 				                   s_touch.lastX, s_touch.lastY, SDL_BUTTON_LEFT);
 				break;
 			case TouchState::PLACE_ROTATE:
-				// Любой из двух пальцев поднят: отпускаем LMB — здание ставится
-				// с накрученным углом (позиция последнего «курсора» = палец2).
+				// Здание ставится только когда подняты ОБА пальца; отпуск
+				// пальца2 лишь фиксирует угол (LMB остаётся прижатым).
+				if (event.tfinger.fingerID == s_touch.finger2) {
+					s_touch.finger2 = 0;
+					return;   // остаёмся в PLACE_ROTATE, палец1 держит постройку
+				}
+				// поднят палец1
+				if (s_touch.finger2 != 0) {
+					// палец2 ещё на экране — он теперь «держатель»
+					s_touch.finger1 = s_touch.finger2;
+					s_touch.f1x = s_touch.f2x;
+					s_touch.f1y = s_touch.f2y;
+					s_touch.lastX = s_touch.last2X;
+					s_touch.lastY = s_touch.last2Y;
+					s_touch.finger2 = 0;
+					return;
+				}
+				// последний палец поднят — ставим с накрученным углом
 				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_UP,
 				                   s_touch.last2X, s_touch.last2Y, SDL_BUTTON_LEFT);
 				break;
@@ -591,11 +590,6 @@ void updateTouchLongPress(SDL3Mouse *mouse, SDL_Window *window)
 		sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_UP,
 		                   s_touch.downX, s_touch.downY, SDL_BUTTON_RIGHT);
 		s_touch.phase = TouchState::LONGPRESSED;
-	}
-	else if (s_touch.phase == TouchState::TAP_WAIT && now >= s_touch.tapWaitDeadline) {
-		// Второй тап не пришёл — одиночный тап совершён: доставить клик.
-		gxCommitDeferredTap(mouse, window);
-		s_touch.phase = TouchState::IDLE;
 	}
 	else if (s_touch.phase == TouchState::SELECT_PENDING && (now - s_touch.downTicks) >= SELECT_HOLD_MS) {
 		// Второй тап удерживается на месте — включаем рамку выделения.
