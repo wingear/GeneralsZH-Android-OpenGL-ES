@@ -113,8 +113,13 @@ int nShadowVertsInBuf=0;	//model vetices in vertex buffer
 int nShadowStartBatchVertex=0;
 int nShadowIndicesInBuf=0;	//model vetices in vertex buffer
 int nShadowStartBatchIndex=0;
-int SHADOW_VERTEX_SIZE=4096;
-int SHADOW_INDEX_SIZE=8192;
+// GeneralsX @bugfix: буферы должны вмещать ОБА стенсил-прохода целого кадра —
+// DECRSAT-проход перерисовывает диапазоны INCR-прохода, и DISCARD-виток
+// посреди кадра их инвалидирует (тень юнита пропадает, в худшем случае —
+// нескомпенсированный инкремент = тёмная колонна). 4096 вершин хватало лишь
+// на десяток анимированных юнитов; в бою армия переполняла буфер каждый кадр.
+int SHADOW_VERTEX_SIZE=65536;
+int SHADOW_INDEX_SIZE=196608;
 
 //Rough bounding box around visible portion of the terrain
 //useful for quick culling

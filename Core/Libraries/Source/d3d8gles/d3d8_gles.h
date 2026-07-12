@@ -128,13 +128,25 @@ public:
 	DWORD   STDMETHODCALLTYPE GetPriority() override { GX_STUB(0); }
 	void    STDMETHODCALLTYPE PreLoad() override { GX_STUB_VOID(); }
 	D3DRESOURCETYPE STDMETHODCALLTYPE GetType() override { return D3DRTYPE_VERTEXBUFFER; }
-	HRESULT STDMETHODCALLTYPE Lock(UINT offset, UINT, BYTE **data, DWORD) override {
+	HRESULT STDMETHODCALLTYPE Lock(UINT offset, UINT size, BYTE **data, DWORD flags) override {
 		if (!data || offset >= m_data.size()) return D3DERR_INVALIDCALL;
+		gx_track_lock(offset, size, flags);
 		*data = m_data.data() + offset;
 		return D3D_OK;
 	}
 	HRESULT STDMETHODCALLTYPE Unlock() override;
-	void gx_upload();   // m_data → GL-буфер (создаёт при первом вызове)
+	void gx_upload();   // m_data → GL-буфер (диапазонами; создаёт при первом вызове)
+	void gx_track_lock(UINT offset, UINT size, DWORD flags) {
+		if (flags & D3DLOCK_DISCARD) m_wantOrphan = true;
+		UINT len = size ? size : (UINT)m_data.size() - offset;
+		if (offset + len > m_data.size()) len = (UINT)m_data.size() - offset;
+		if (m_dirtyLen == 0) { m_dirtyOfs = offset; m_dirtyLen = len; }
+		else {
+			const UINT end = ((m_dirtyOfs + m_dirtyLen) > (offset + len)) ? (m_dirtyOfs + m_dirtyLen) : (offset + len);
+			if (offset < m_dirtyOfs) m_dirtyOfs = offset;
+			m_dirtyLen = end - m_dirtyOfs;
+		}
+	}
 	HRESULT STDMETHODCALLTYPE GetDesc(D3DVERTEXBUFFER_DESC *desc) override {
 		if (!desc) return D3DERR_INVALIDCALL;
 		desc->Format = D3DFMT_VERTEXDATA; desc->Type = D3DRTYPE_VERTEXBUFFER;
@@ -151,6 +163,9 @@ private:
 	DWORD m_usage; DWORD m_fvf; D3DPOOL m_pool;
 	GLuint m_gl = 0;
 	bool m_dirty = false;
+	bool m_everUploaded = false;
+	bool m_wantOrphan = false;      // DISCARD-lock: осиротить GL-сторидж
+	UINT m_dirtyOfs = 0, m_dirtyLen = 0;   // слитый диапазон Lock-ов с последней выгрузки
 };
 
 class GXIndexBuffer final : public IDirect3DIndexBuffer8 {
@@ -167,13 +182,25 @@ public:
 	DWORD   STDMETHODCALLTYPE GetPriority() override { GX_STUB(0); }
 	void    STDMETHODCALLTYPE PreLoad() override { GX_STUB_VOID(); }
 	D3DRESOURCETYPE STDMETHODCALLTYPE GetType() override { return D3DRTYPE_INDEXBUFFER; }
-	HRESULT STDMETHODCALLTYPE Lock(UINT offset, UINT, BYTE **data, DWORD) override {
+	HRESULT STDMETHODCALLTYPE Lock(UINT offset, UINT size, BYTE **data, DWORD flags) override {
 		if (!data || offset >= m_data.size()) return D3DERR_INVALIDCALL;
+		gx_track_lock(offset, size, flags);
 		*data = m_data.data() + offset;
 		return D3D_OK;
 	}
 	HRESULT STDMETHODCALLTYPE Unlock() override;
-	void gx_upload();   // m_data → GL-буфер (создаёт при первом вызове)
+	void gx_upload();   // m_data → GL-буфер (диапазонами; создаёт при первом вызове)
+	void gx_track_lock(UINT offset, UINT size, DWORD flags) {
+		if (flags & D3DLOCK_DISCARD) m_wantOrphan = true;
+		UINT len = size ? size : (UINT)m_data.size() - offset;
+		if (offset + len > m_data.size()) len = (UINT)m_data.size() - offset;
+		if (m_dirtyLen == 0) { m_dirtyOfs = offset; m_dirtyLen = len; }
+		else {
+			const UINT end = ((m_dirtyOfs + m_dirtyLen) > (offset + len)) ? (m_dirtyOfs + m_dirtyLen) : (offset + len);
+			if (offset < m_dirtyOfs) m_dirtyOfs = offset;
+			m_dirtyLen = end - m_dirtyOfs;
+		}
+	}
 	HRESULT STDMETHODCALLTYPE GetDesc(D3DINDEXBUFFER_DESC *desc) override {
 		if (!desc) return D3DERR_INVALIDCALL;
 		desc->Format = m_format; desc->Type = D3DRTYPE_INDEXBUFFER;
@@ -190,6 +217,9 @@ private:
 	DWORD m_usage; D3DFORMAT m_format; D3DPOOL m_pool;
 	GLuint m_gl = 0;
 	bool m_dirty = false;
+	bool m_everUploaded = false;
+	bool m_wantOrphan = false;      // DISCARD-lock: осиротить GL-сторидж
+	UINT m_dirtyOfs = 0, m_dirtyLen = 0;   // слитый диапазон Lock-ов с последней выгрузки
 };
 
 /*****************************************************************************

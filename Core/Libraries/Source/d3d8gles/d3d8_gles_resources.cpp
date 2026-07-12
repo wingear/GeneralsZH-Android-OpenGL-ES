@@ -209,6 +209,10 @@ void GXTexture::gx_upload_level(UINT level)
 
 bool g_gxVerifyUploads = false;   // диаг: сверка GL-содержимого буферов с CPU-копией
 
+// Диапазонная выгрузка: первый раз — весь буфер; дальше — только слитый
+// диапазон Lock-ов (glBufferSubData). DISCARD-lock орфанит GL-сторидж
+// (движок обещает не полагаться на старое содержимое), NOOVERWRITE-аппенды
+// пишутся поверх без орфанинга — их диапазоны не читаются старыми draw'ами.
 void GXVertexBuffer::gx_upload()
 {
 	if (!SDL_GL_GetCurrentContext())
@@ -217,21 +221,42 @@ void GXVertexBuffer::gx_upload()
 		glGenBuffers(1, &m_gl);
 	else if (!m_dirty)
 		return;
+	const GLenum usage = (m_usage & D3DUSAGE_DYNAMIC) ? GL_STREAM_DRAW : GL_STATIC_DRAW;
 	GLint prev = 0;
 	glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev);
 	glBindBuffer(GL_ARRAY_BUFFER, m_gl);
-	glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)m_data.size(), m_data.data(),
-	             (m_usage & D3DUSAGE_DYNAMIC) ? GL_STREAM_DRAW : GL_STATIC_DRAW);
-	if (g_gxVerifyUploads) {
-		const void *p = glMapBufferRange(GL_ARRAY_BUFFER, 0, (GLsizeiptr)m_data.size(), GL_MAP_READ_BIT);
+	if (!m_everUploaded) {
+		glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)m_data.size(), m_data.data(), usage);
+		m_everUploaded = true;
+	} else if (m_dirtyLen != 0) {
+		// glBufferSubData в буфер, из которого GPU читает, стопорит Mali на
+		// каждой записи (141мс/кадр!). Маппим с D3D-семантикой: DISCARD →
+		// INVALIDATE_BUFFER (орфан без синка), NOOVERWRITE-аппенды динамики →
+		// UNSYNCHRONIZED (движок обещает не трогать читаемые диапазоны).
+		GLbitfield access = GL_MAP_WRITE_BIT;
+		if (m_wantOrphan)
+			access |= GL_MAP_INVALIDATE_BUFFER_BIT;
+		else if (m_usage & D3DUSAGE_DYNAMIC)
+			access |= GL_MAP_UNSYNCHRONIZED_BIT;
+		void *p = glMapBufferRange(GL_ARRAY_BUFFER, (GLintptr)m_dirtyOfs, (GLsizeiptr)m_dirtyLen, access);
 		if (p) {
-			if (memcmp(p, m_data.data(), m_data.size()) != 0)
-				GXWARN("VB %p UPLOAD MISMATCH size=%zu", (void *)this, m_data.size());
+			memcpy(p, m_data.data() + m_dirtyOfs, m_dirtyLen);
 			glUnmapBuffer(GL_ARRAY_BUFFER);
 		} else {
-			GXWARN("VB %p map-read failed", (void *)this);
+			glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)m_dirtyOfs, (GLsizeiptr)m_dirtyLen,
+			                m_data.data() + m_dirtyOfs);
 		}
 	}
+	if (g_gxVerifyUploads && m_dirtyLen != 0) {
+		const void *p = glMapBufferRange(GL_ARRAY_BUFFER, (GLintptr)m_dirtyOfs, (GLsizeiptr)m_dirtyLen, GL_MAP_READ_BIT);
+		if (p) {
+			if (memcmp(p, m_data.data() + m_dirtyOfs, m_dirtyLen) != 0)
+				GXWARN("VB %p UPLOAD MISMATCH ofs=%u len=%u", (void *)this, m_dirtyOfs, m_dirtyLen);
+			glUnmapBuffer(GL_ARRAY_BUFFER);
+		}
+	}
+	m_wantOrphan = false;
+	m_dirtyOfs = m_dirtyLen = 0;
 	glBindBuffer(GL_ARRAY_BUFFER, (GLuint)prev);
 	m_dirty = false;
 	GX_GLCHECK();
@@ -252,11 +277,30 @@ void GXIndexBuffer::gx_upload()
 		glGenBuffers(1, &m_gl);
 	else if (!m_dirty)
 		return;
+	const GLenum usage = (m_usage & D3DUSAGE_DYNAMIC) ? GL_STREAM_DRAW : GL_STATIC_DRAW;
 	GLint prev = 0;
 	glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &prev);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_gl);
-	glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)m_data.size(), m_data.data(),
-	             (m_usage & D3DUSAGE_DYNAMIC) ? GL_STREAM_DRAW : GL_STATIC_DRAW);
+	if (!m_everUploaded) {
+		glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)m_data.size(), m_data.data(), usage);
+		m_everUploaded = true;
+	} else if (m_dirtyLen != 0) {
+		GLbitfield access = GL_MAP_WRITE_BIT;
+		if (m_wantOrphan)
+			access |= GL_MAP_INVALIDATE_BUFFER_BIT;
+		else if (m_usage & D3DUSAGE_DYNAMIC)
+			access |= GL_MAP_UNSYNCHRONIZED_BIT;
+		void *p = glMapBufferRange(GL_ELEMENT_ARRAY_BUFFER, (GLintptr)m_dirtyOfs, (GLsizeiptr)m_dirtyLen, access);
+		if (p) {
+			memcpy(p, m_data.data() + m_dirtyOfs, m_dirtyLen);
+			glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER);
+		} else {
+			glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, (GLintptr)m_dirtyOfs, (GLsizeiptr)m_dirtyLen,
+			                m_data.data() + m_dirtyOfs);
+		}
+	}
+	m_wantOrphan = false;
+	m_dirtyOfs = m_dirtyLen = 0;
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, (GLuint)prev);
 	m_dirty = false;
 	GX_GLCHECK();
