@@ -118,8 +118,11 @@ int nShadowStartBatchIndex=0;
 // посреди кадра их инвалидирует (тень юнита пропадает, в худшем случае —
 // нескомпенсированный инкремент = тёмная колонна). 4096 вершин хватало лишь
 // на десяток анимированных юнитов; в бою армия переполняла буфер каждый кадр.
-int SHADOW_VERTEX_SIZE=65536;
-int SHADOW_INDEX_SIZE=196608;
+// 16384 хватает на кадр боя с большой армией (DECRSAT-проход после redraw-фикса
+// не пишет, ~12к вершин на кадр максимум), а полный орфан-аплоад буфера такого
+// размера ещё дёшев для шины Mali.
+int SHADOW_VERTEX_SIZE=16384;
+int SHADOW_INDEX_SIZE=49152;
 
 //Rough bounding box around visible portion of the terrain
 //useful for quick culling

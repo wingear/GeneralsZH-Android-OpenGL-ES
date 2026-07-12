@@ -225,28 +225,12 @@ void GXVertexBuffer::gx_upload()
 	GLint prev = 0;
 	glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev);
 	glBindBuffer(GL_ARRAY_BUFFER, m_gl);
-	if (!m_everUploaded) {
-		glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)m_data.size(), m_data.data(), usage);
-		m_everUploaded = true;
-	} else if (m_dirtyLen != 0) {
-		// glBufferSubData в буфер, из которого GPU читает, стопорит Mali на
-		// каждой записи (141мс/кадр!). Маппим с D3D-семантикой: DISCARD →
-		// INVALIDATE_BUFFER (орфан без синка), NOOVERWRITE-аппенды динамики →
-		// UNSYNCHRONIZED (движок обещает не трогать читаемые диапазоны).
-		GLbitfield access = GL_MAP_WRITE_BIT;
-		if (m_wantOrphan)
-			access |= GL_MAP_INVALIDATE_BUFFER_BIT;
-		else if (m_usage & D3DUSAGE_DYNAMIC)
-			access |= GL_MAP_UNSYNCHRONIZED_BIT;
-		void *p = glMapBufferRange(GL_ARRAY_BUFFER, (GLintptr)m_dirtyOfs, (GLsizeiptr)m_dirtyLen, access);
-		if (p) {
-			memcpy(p, m_data.data() + m_dirtyOfs, m_dirtyLen);
-			glUnmapBuffer(GL_ARRAY_BUFFER);
-		} else {
-			glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)m_dirtyOfs, (GLsizeiptr)m_dirtyLen,
-			                m_data.data() + m_dirtyOfs);
-		}
-	}
+	// Полный орфан-аплоад (glBufferData всей CPU-копии) — единственный путь,
+	// стабильный на Mali: glBufferSubData в читаемый GPU буфер стопорит
+	// драйвер (141мс/кадр), UNSYNCHRONIZED-маппинг рвёт геометрию в полёте
+	// (мерцающие тени зданий). Орфанинг переносит синхронизацию на драйвер.
+	glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)m_data.size(), m_data.data(), usage);
+	m_everUploaded = true;
 	if (g_gxVerifyUploads && m_dirtyLen != 0) {
 		const void *p = glMapBufferRange(GL_ARRAY_BUFFER, (GLintptr)m_dirtyOfs, (GLsizeiptr)m_dirtyLen, GL_MAP_READ_BIT);
 		if (p) {
@@ -281,24 +265,8 @@ void GXIndexBuffer::gx_upload()
 	GLint prev = 0;
 	glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &prev);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_gl);
-	if (!m_everUploaded) {
-		glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)m_data.size(), m_data.data(), usage);
-		m_everUploaded = true;
-	} else if (m_dirtyLen != 0) {
-		GLbitfield access = GL_MAP_WRITE_BIT;
-		if (m_wantOrphan)
-			access |= GL_MAP_INVALIDATE_BUFFER_BIT;
-		else if (m_usage & D3DUSAGE_DYNAMIC)
-			access |= GL_MAP_UNSYNCHRONIZED_BIT;
-		void *p = glMapBufferRange(GL_ELEMENT_ARRAY_BUFFER, (GLintptr)m_dirtyOfs, (GLsizeiptr)m_dirtyLen, access);
-		if (p) {
-			memcpy(p, m_data.data() + m_dirtyOfs, m_dirtyLen);
-			glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER);
-		} else {
-			glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, (GLintptr)m_dirtyOfs, (GLsizeiptr)m_dirtyLen,
-			                m_data.data() + m_dirtyOfs);
-		}
-	}
+	glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)m_data.size(), m_data.data(), usage);
+	m_everUploaded = true;
 	m_wantOrphan = false;
 	m_dirtyOfs = m_dirtyLen = 0;
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, (GLuint)prev);
