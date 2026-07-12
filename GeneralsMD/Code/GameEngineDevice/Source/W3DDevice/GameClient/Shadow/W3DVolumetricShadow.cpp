@@ -61,6 +61,9 @@
 #include "wwshade/shdmesh.h"
 #include "wwshade/shdsubmesh.h"
 #endif
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
 
 
 // Global Variables and Functions /////////////////////////////////////////////
@@ -141,6 +144,7 @@ static LPDIRECT3DVERTEXBUFFER8 lastActiveVertexBuffer=nullptr;
 static W3DVolumetricShadowRenderTask *s_activeDynamicTask = nullptr;
 static Bool s_reuseDynamicGeometry = FALSE;
 static Int  s_shadowVbGeneration = 0;   ///<растёт на каждом DISCARD-витке VB/IB
+static Int  s_skippedDynamicRedraws = 0;   ///<диаг: пропуски DECRSAT-повторов за кадр
 
 /** A simple structure to hold random geometry (vertices, polygons, etc.).  We'll use this
 * to store shadow volumes. */
@@ -1425,7 +1429,11 @@ void W3DVolumetricShadow::RenderDynamicMeshVolume(Int meshIndex, Int lightIndex,
 	{
 		W3DVolumetricShadowRenderTask *task = s_activeDynamicTask;
 		if (task == nullptr || task->m_vbStart < 0 || task->m_vbGeneration != s_shadowVbGeneration)
+		{
+			// пропуск декремента = нескомпенсированный инкремент = видимая призма
+			++s_skippedDynamicRedraws;
 			return;
+		}
 		m_pDev->SetIndices(shadowIndexBufferD3D, task->m_vbStart);
 		D3DMATRIX dxmWorldReuse = To_D3DMATRIX(*meshXform);
 		m_pDev->SetTransform(D3DTS_WORLD, &dxmWorldReuse);
@@ -3663,6 +3671,13 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 		}
 		s_activeDynamicTask = nullptr;
 		s_reuseDynamicGeometry = FALSE;
+#if defined(__ANDROID__)
+		if (s_skippedDynamicRedraws > 0) {
+			__android_log_print(ANDROID_LOG_WARN, "GX-SHADOW",
+			                    "skipped %d dynamic DECRSAT redraws this frame", s_skippedDynamicRedraws);
+		}
+#endif
+		s_skippedDynamicRedraws = 0;
 
 		//Reset all render tasks for next frame.
 		for (nextVb=TheW3DBufferManager->getNextVertexBuffer(nullptr,W3DBufferManager::VBM_FVF_XYZ);nextVb != nullptr; nextVb=TheW3DBufferManager->getNextVertexBuffer(nextVb,W3DBufferManager::VBM_FVF_XYZ))

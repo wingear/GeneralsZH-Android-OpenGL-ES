@@ -757,6 +757,23 @@ HRESULT GXDevice::SetIndices(IDirect3DIndexBuffer8 *ib, UINT baseVertexIndex)
 
 HRESULT GXDevice::SetRenderTarget(IDirect3DSurface8 *rt, IDirect3DSurface8 *)
 {
+	// Диаг: при взведённом дампе снять АЛЬФА-канал покидаемого кадрового FBO
+	// (маска проекционных теней живёт в dst.alpha — форензика «плит»).
+	if (m_diagFile && m_diagFrames > 0 && m_curFbo != 0 && m_rtWidth > 512) {
+		const char *base = SDL_GetAndroidInternalStoragePath();
+		if (base) {
+			std::vector<uint8_t> rgba((size_t)m_rtWidth * m_rtHeight * 4);
+			glReadPixels(0, 0, (GLsizei)m_rtWidth, (GLsizei)m_rtHeight, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+			char path[1024];
+			snprintf(path, sizeof(path), "%s/gx_fboalpha_%dx%d.raw", base, m_rtWidth, m_rtHeight);
+			FILE *f = fopen(path, "wb");
+			if (f) {
+				for (size_t i = 3; i < rgba.size(); i += 4)
+					fputc(rgba[i], f);
+				fclose(f);
+			}
+		}
+	}
 	// nullptr/бэкбуфер → default framebuffer; поверхность текстуры → её FBO.
 	// Z-поверхность игнорируем: у FBO собственный depth-renderbuffer.
 	GXSurface *s = static_cast<GXSurface *>(rt);

@@ -82,6 +82,25 @@
 #define DXVK_WSI_SDL3 1
 #include <wsi/native_wsi.h>
 
+#if defined(__SANITIZE_ADDRESS__) || (defined(__has_feature) && __has_feature(address_sanitizer))
+// handle_segv=0: ART делает намеренные SEGV (implicit null checks в JIT-коде).
+// check_printf=0/intercept_strlen=0/replace_str=0/replace_intrin=0: указатели bionic
+// (TBI-тег в старшем байте) из libSDL3/libc роняют shadow-арифметику перехватчиков.
+// verify_asan_link_order=0: рантайм грузится поздно (вместе с libmain). ВНИМАНИЕ: этот
+// экспорт НЕ читается на Android — рантайм ASan инициализируется при специализации
+// процесса (nativeloader видит его как LLNDK) ДО загрузки libmain; опции реально задаёт
+// бинарный патч weak __asan_default_options в самом рантайме (docs/patch-asan-rt-options.py).
+extern "C" const char *__asan_default_options()
+{
+	return "log_to_syslog=false:allow_user_segv_handler=1:detect_leaks=0:abort_on_error=1:"
+	       "handle_segv=0:handle_sigbus=0:print_stats=0:alloc_dealloc_mismatch=0:halt_on_error=1:"
+	       "verify_asan_link_order=0:replace_str=0:replace_intrin=0:intercept_strlen=0:check_printf=0";
+}
+#endif
+
+// gx_untag — снятие TBI-тега с указателей bionic/SDL на границе (см. заголовок).
+#include "Common/gx_asan_untag.h"
+
 // CRITICAL SECTIONS (Linux needs these too)
 static CriticalSection critSec1;
 static CriticalSection critSec2;
@@ -285,8 +304,10 @@ int main(int argc, char* argv[])
 
 	// TheSuperHackers @build felipebraz 13/02/2026
 	// Store command line arguments in globals for CommandLine.cpp parser
+	// gx_untag_argv: под ASan SDL отдаёт argv в тегированной памяти — снимаем тег
+	// с массива и строк, иначе CommandLine::parse роняет ASan на чтении __argv[i].
 	__argc = argc;
-	__argv = argv;
+	__argv = gx_untag_argv(argc, argv);
 
 #if defined(__ANDROID__)
 	// GeneralsX @feature android-port 06/07/2026 Android working directory + diagnostics.
@@ -315,8 +336,10 @@ int main(int argc, char* argv[])
 		// Try EXTERNAL storage first (adb-pushable, no root): the app's external
 		// files dir at /sdcard/Android/data/<pkg>/files/GameData. Fall back to
 		// internal storage (set by the packaging script).
-		const char *extFiles = SDL_GetAndroidExternalStoragePath();
-		const char *files = SDL_GetAndroidInternalStoragePath();
+		// gx_untag: SDL кеширует эти пути (strdup) до отключения тегирования кучи —
+		// под ASan приходят с TBI-тегом, снимаем перед чтением инструментированным кодом.
+		const char *extFiles = gx_untag(SDL_GetAndroidExternalStoragePath());
+		const char *files = gx_untag(SDL_GetAndroidInternalStoragePath());
 		__android_log_print(ANDROID_LOG_INFO, "GeneralsX",
 			"storage: external=%s internal=%s",
 			extFiles ? extFiles : "(null)", files ? files : "(null)");
@@ -364,7 +387,7 @@ int main(int argc, char* argv[])
 		// GX-GLES: выбор рендер-бэкенда. По умолчанию gles (широкая совместимость);
 		// файл <files>/renderer.txt с содержимым "dxvk" включает DXVK (флагманы).
 		{
-			const char *intBase = SDL_GetAndroidInternalStoragePath(); // SDL-owned, НЕ освобождать
+			const char *intBase = gx_untag(SDL_GetAndroidInternalStoragePath()); // SDL-owned, НЕ освобождать
 			char rendererCfg[1024]; rendererCfg[0] = 0;
 			if (intBase) snprintf(rendererCfg, sizeof(rendererCfg), "%s/renderer.txt", intBase);
 			const char *renderer = "gles";
@@ -393,7 +416,7 @@ int main(int argc, char* argv[])
 			// extractBase на несуществующий внешний каталог → mkdir падал → нет текста.
 			char fontsDir[1024];
 			const char *extractBase = nullptr;
-			const char *installPath = getenv("CNC_ZH_INSTALLPATH");
+			const char *installPath = gx_untag(getenv("CNC_ZH_INSTALLPATH"));
 			if (installPath != nullptr && installPath[0] == '/') {
 				snprintf(fontsDir, sizeof(fontsDir), "%s/fonts", installPath);
 				extractBase = fontsDir;
@@ -754,7 +777,7 @@ int main(int argc, char* argv[])
 		SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
 
 		// GX-GLES: GL-окно для gles-пути, Vulkan-окно для DXVK.
-		const char *gxRenderer = getenv("GX_RENDERER");
+		const char *gxRenderer = gx_untag(getenv("GX_RENDERER"));
 		const bool useGles = (gxRenderer == nullptr) || (strcmp(gxRenderer, "dxvk") != 0);
 		Uint32 windowFlags = (useGles ? SDL_WINDOW_OPENGL : SDL_WINDOW_VULKAN)
 		                   | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;  // Start hidden, show after D3D init
@@ -764,6 +787,15 @@ int main(int argc, char* argv[])
 			SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
 			SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
 			SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+			// Маска проекционных теней (W3D texproject) живёт в dst.alpha кадра:
+			// градиент пишется при COLORWRITEENABLE=ALPHA, тень лерпится блендом
+			// DESTALPHA/INVDESTALPHA. Без честной альфы в EGL-конфиге dstA≡1 →
+			// полупрозрачные «плиты» на весь decal-регион у высоких кастеров
+			// (авиация, объекты над водой/обрывом).
+			SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
+			SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
+			SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
+			SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
 		}
 #ifdef SAGE_MOBILE
 		// Request a native-resolution drawable (e.g. 2868x1320 instead of the
