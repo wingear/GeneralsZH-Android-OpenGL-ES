@@ -405,7 +405,7 @@ private:
 	GLint m_locNumLights = -1;
 	GLint m_locLightPos = -1, m_locLightCol = -1, m_locLightAtt = -1;
 	GLint m_locTFactor = -1;
-	GLint m_locWV = -1, m_locUVSrc = -1, m_locUVMat[2] = {-1, -1};
+	GLint m_locWV = -1, m_locUVSrc = -1, m_locUVProj = -1, m_locUVMat[2] = {-1, -1};
 	// --- FPS-оверлей (Present) ---
 	void gx_draw_fps_overlay();
 	double m_fpsWindowStart = 0.0;

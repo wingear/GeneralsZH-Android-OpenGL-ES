@@ -118,6 +118,7 @@ uniform float uFlipY;   // -1 при рендере в FBO: строка 0 те�
 // и текстурная матрица (identity если TTF=DISABLE). Шрауд/облака = texgen.
 uniform mat4 uWV;
 uniform ivec2 uUVSrc;
+uniform ivec2 uUVProj;   // 3 = PROJECTED|COUNT3 (делить uv на 3-ю компоненту)
 uniform mat4 uUVMat0;
 uniform mat4 uUVMat1;
 // Вершинный свет (D3D fixed-function): источники MATERIALSOURCE честные —
@@ -136,8 +137,8 @@ uniform vec4 uLightPos[4];
 uniform vec3 uLightCol[4];
 uniform vec4 uLightAtt[4];   // a0, a1, a2, range (point)
 out vec4 vColor;
-out vec2 vUV0;
-out vec2 vUV1;
+out vec3 vUV0;   // (u,v,q): q=1 без проекции; PROJECTED|COUNT3 делит на q попиксельно
+out vec3 vUV1;
 void main() {
 	if (uRhw) {
 		// XYZRHW: экранные пиксели (Y вниз) -> NDC
@@ -190,8 +191,12 @@ void main() {
 		   : uUVSrc.y == 4 ? vec4(vnorm, 1.0)
 		   : vec4(uUVSrc.y == 1 ? aUV1 : aUV0, 0.0, 1.0);
 	}
-	vUV0 = (uUVMat0 * s0).xy;
-	vUV1 = (uUVMat1 * s1).xy;
+	// D3DTTFF_PROJECTED|COUNT3 (проекционные тени): матрица выдаёт (u,v,q),
+	// деление на q — во фрагментном шейдере (попиксельно, иначе смаз).
+	vec4 t0 = uUVMat0 * s0;
+	vec4 t1 = uUVMat1 * s1;
+	vUV0 = uUVProj.x == 3 ? t0.xyz : vec3(t0.xy, 1.0);
+	vUV1 = uUVProj.y == 3 ? t1.xyz : vec3(t1.xy, 1.0);
 }
 )";
 
@@ -212,8 +217,8 @@ uniform int uAlphaFunc;   // 0=выкл, иначе D3DCMP 1..8
 uniform float uAlphaRef;
 uniform vec4 uTFactor;    // D3DRS_TEXTUREFACTOR (аргумент D3DTA_TFACTOR)
 in vec4 vColor;
-in vec2 vUV0;
-in vec2 vUV1;
+in vec3 vUV0;
+in vec3 vUV1;
 out vec4 fragColor;
 vec4 pick(int a, vec4 tex, vec4 cur, vec4 dif) {
 	int base = a & 0xF;
@@ -260,11 +265,11 @@ vec4 stageOp(ivec4 cs, ivec4 as_, vec4 tex, vec4 cur, vec4 dif) {
 void main() {
 	vec4 cur = vColor;
 	if (uCStage0.x != 1) {
-		vec4 t0 = uTex0Bound ? texture(uTex0, vUV0) : vec4(1.0);
+		vec4 t0 = uTex0Bound ? texture(uTex0, vUV0.xy / vUV0.z) : vec4(1.0);
 		cur = stageOp(uCStage0, uAStage0, t0, cur, vColor);
 	}
 	if (uCStage1.x != 1) {
-		vec4 t1 = uTex1Bound ? texture(uTex1, vUV1) : vec4(1.0);
+		vec4 t1 = uTex1Bound ? texture(uTex1, vUV1.xy / vUV1.z) : vec4(1.0);
 		cur = stageOp(uCStage1, uAStage1, t1, cur, vColor);
 	}
 	if (uAlphaFunc != 0) {
@@ -352,6 +357,7 @@ bool GXDevice::gx_ensure_program()
 	m_locTFactor    = glGetUniformLocation(m_prog, "uTFactor");
 	m_locWV         = glGetUniformLocation(m_prog, "uWV");
 	m_locUVSrc      = glGetUniformLocation(m_prog, "uUVSrc");
+	m_locUVProj     = glGetUniformLocation(m_prog, "uUVProj");
 	m_locUVMat[0]   = glGetUniformLocation(m_prog, "uUVMat0");
 	m_locUVMat[1]   = glGetUniformLocation(m_prog, "uUVMat1");
 	glUseProgram(m_prog);
@@ -391,7 +397,8 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 
 	// Источник UV и текстурная матрица per-stage: набор 0/1, texgen
 	// CAMERASPACEPOSITION (шрауд/облака террейна); TTF=DISABLE → identity.
-	int uvSrc[2];
+	// PROJECTED|COUNT3 (0x103, проекционные тени) → шейдер делит uv на q.
+	int uvSrc[2], uvProj[2];
 	for (int st = 0; st < 2; ++st) {
 		const DWORD tci = m_tss[st][D3DTSS_TEXCOORDINDEX];
 		const DWORD tciFlags = tci & 0xFFFF0000u;
@@ -401,10 +408,12 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 		case D3DTSS_TCI_CAMERASPACENORMAL:           uvSrc[st] = 4; break;
 		default:                                     uvSrc[st] = (int)(tci & 0xFFFF) ? 1 : 0; break;
 		}
-		const bool useMat = m_tss[st][D3DTSS_TEXTURETRANSFORMFLAGS] != 0;
-		glUniformMatrix4fv(m_locUVMat[st], 1, GL_FALSE, useMat ? &m_texMat[st]._11 : kIdentity);
+		const DWORD ttf = m_tss[st][D3DTSS_TEXTURETRANSFORMFLAGS];
+		uvProj[st] = ((ttf & D3DTTFF_PROJECTED) != 0 && (ttf & 0xFF) == D3DTTFF_COUNT3) ? 3 : 0;
+		glUniformMatrix4fv(m_locUVMat[st], 1, GL_FALSE, ttf != 0 ? &m_texMat[st]._11 : kIdentity);
 	}
 	glUniform2i(m_locUVSrc, uvSrc[0], uvSrc[1]);
+	glUniform2i(m_locUVProj, uvProj[0], uvProj[1]);
 
 	glBindBuffer(GL_ARRAY_BUFFER, vbo);
 	glVertexAttribPointer(0, L.rhw ? 4 : 3, GL_FLOAT, GL_FALSE, (GLsizei)effStride, vertexBase + L.posOffset);
