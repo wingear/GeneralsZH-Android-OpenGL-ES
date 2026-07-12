@@ -207,6 +207,8 @@ void GXTexture::gx_upload_level(UINT level)
  * Буферы: выгрузка всей системной копии на Unlock/bind. Орфанинг/диапазоны — G4 (перф).
  */
 
+bool g_gxVerifyUploads = false;   // диаг: сверка GL-содержимого буферов с CPU-копией
+
 void GXVertexBuffer::gx_upload()
 {
 	if (!SDL_GL_GetCurrentContext())
@@ -220,6 +222,16 @@ void GXVertexBuffer::gx_upload()
 	glBindBuffer(GL_ARRAY_BUFFER, m_gl);
 	glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)m_data.size(), m_data.data(),
 	             (m_usage & D3DUSAGE_DYNAMIC) ? GL_STREAM_DRAW : GL_STATIC_DRAW);
+	if (g_gxVerifyUploads) {
+		const void *p = glMapBufferRange(GL_ARRAY_BUFFER, 0, (GLsizeiptr)m_data.size(), GL_MAP_READ_BIT);
+		if (p) {
+			if (memcmp(p, m_data.data(), m_data.size()) != 0)
+				GXWARN("VB %p UPLOAD MISMATCH size=%zu", (void *)this, m_data.size());
+			glUnmapBuffer(GL_ARRAY_BUFFER);
+		} else {
+			GXWARN("VB %p map-read failed", (void *)this);
+		}
+	}
 	glBindBuffer(GL_ARRAY_BUFFER, (GLuint)prev);
 	m_dirty = false;
 	GX_GLCHECK();

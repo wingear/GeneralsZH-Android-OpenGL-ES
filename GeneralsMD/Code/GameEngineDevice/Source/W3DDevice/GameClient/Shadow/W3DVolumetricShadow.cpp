@@ -127,6 +127,13 @@ static Real beZ;
 
 static LPDIRECT3DVERTEXBUFFER8 lastActiveVertexBuffer=nullptr;
 
+// GeneralsX @bugfix: контекст двухпроходного рендера динамических объёмов.
+// INCR-проход пишет геометрию в общий VB и запоминает диапазоны в задаче;
+// DECRSAT-проход перерисовывает записанное (см. RenderDynamicMeshVolume).
+static W3DVolumetricShadowRenderTask *s_activeDynamicTask = nullptr;
+static Bool s_reuseDynamicGeometry = FALSE;
+static Int  s_shadowVbGeneration = 0;   ///<растёт на каждом DISCARD-витке VB/IB
+
 /** A simple structure to hold random geometry (vertices, polygons, etc.).  We'll use this
 * to store shadow volumes. */
 struct Geometry
@@ -588,7 +595,12 @@ class W3DShadowGeometry : public RefCountClass, public	HashableClass
 
 	public:
 
-		W3DShadowGeometry() { };
+		// GX-bugfix: m_meshCount/m_numTotalsVerts ОБЯЗАНЫ быть занулены. initFromMesh/
+		// initFromHLOD читают m_meshCount ДО присваивания (geomMesh=&m_meshList[m_meshCount]),
+		// а пустой конструктор оставлял его мусором: поле лежит по смещению ~12864 (после
+		// m_meshList[160]) — вне 4КБ zero-fill аллокатора, поэтому индекс мусорный → дикая
+		// запись в кучу (порча вокруг текстур/поверхностей). m_namebuf зануляем для Get_Key.
+		W3DShadowGeometry() : m_meshCount(0), m_numTotalsVerts(0) { m_namebuf[0] = '\0'; }
 		virtual ~W3DShadowGeometry() override { };
 
 		virtual	const char * Get_Key() override { return m_namebuf;	}
@@ -1395,6 +1407,29 @@ void W3DVolumetricShadow::RenderDynamicMeshVolume(Int meshIndex, Int lightIndex,
 	if (!m_pDev)
 		return;
 
+	// GeneralsX @bugfix: во втором (DECRSAT) проходе НЕ перезаписываем геометрию —
+	// CPU-силуэт (общий скретч) к этому моменту уже затёрт Update()-ами следующих
+	// теней, повторная запись давала ДРУГОЙ объём и декремент падал мимо
+	// инкремента (вечные тёмные колонны у анимированных кастеров: авиация,
+	// пехота). Перерисовываем диапазоны, записанные INCR-проходом; если буфер
+	// успел сделать DISCARD-виток — диапазон недействителен, пропускаем.
+	if (s_reuseDynamicGeometry)
+	{
+		W3DVolumetricShadowRenderTask *task = s_activeDynamicTask;
+		if (task == nullptr || task->m_vbStart < 0 || task->m_vbGeneration != s_shadowVbGeneration)
+			return;
+		m_pDev->SetIndices(shadowIndexBufferD3D, task->m_vbStart);
+		D3DMATRIX dxmWorldReuse = To_D3DMATRIX(*meshXform);
+		m_pDev->SetTransform(D3DTS_WORLD, &dxmWorldReuse);
+		if (shadowVertexBufferD3D != lastActiveVertexBuffer)
+		{
+			m_pDev->SetStreamSource(0, shadowVertexBufferD3D, sizeof(SHADOW_DYNAMIC_VOLUME_VERTEX));
+			lastActiveVertexBuffer = shadowVertexBufferD3D;
+		}
+		if (DX8Wrapper::_Is_Triangle_Draw_Enabled())
+			m_pDev->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, task->m_numVerts, task->m_ibStart, task->m_numPolys);
+		return;
+	}
 
 	geometry = m_shadowVolume[lightIndex][ meshIndex ];
 
@@ -1420,6 +1455,7 @@ void W3DVolumetricShadow::RenderDynamicMeshVolume(Int meshIndex, Int lightIndex,
 			return;
 		nShadowVertsInBuf=0;
 		nShadowStartBatchVertex=0;
+		++s_shadowVbGeneration;	// DISCARD-виток: старые диапазоны недействительны
 	}
 	else
 	{	if (shadowVertexBufferD3D->Lock(nShadowVertsInBuf*sizeof(SHADOW_DYNAMIC_VOLUME_VERTEX),numVerts*sizeof(SHADOW_DYNAMIC_VOLUME_VERTEX), (unsigned char**)&pvVertices,D3DLOCK_NOOVERWRITE) != D3D_OK)
@@ -1450,6 +1486,7 @@ void W3DVolumetricShadow::RenderDynamicMeshVolume(Int meshIndex, Int lightIndex,
 			return;
 		nShadowIndicesInBuf=0;
 		nShadowStartBatchIndex=0;
+		++s_shadowVbGeneration;	// DISCARD-виток: старые диапазоны недействительны
 	}
 	else
 	{	if (shadowIndexBufferD3D->Lock(nShadowIndicesInBuf*sizeof(short),numIndex*sizeof(short), (unsigned char**)&pvIndices,D3DLOCK_NOOVERWRITE) != D3D_OK)
@@ -1481,6 +1518,16 @@ void W3DVolumetricShadow::RenderDynamicMeshVolume(Int meshIndex, Int lightIndex,
 	{
 		Debug_Statistics::Record_DX8_Polys_And_Vertices(numPolys,numVerts,ShaderClass::_PresetOpaqueShader);
 		m_pDev->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,0,numVerts,nShadowStartBatchIndex,numPolys);
+	}
+
+	// GeneralsX @bugfix: запоминаем диапазоны для повтора в DECRSAT-проходе
+	if (s_activeDynamicTask != nullptr)
+	{
+		s_activeDynamicTask->m_vbStart = nShadowStartBatchVertex;
+		s_activeDynamicTask->m_ibStart = nShadowStartBatchIndex;
+		s_activeDynamicTask->m_numVerts = numVerts;
+		s_activeDynamicTask->m_numPolys = numPolys;
+		s_activeDynamicTask->m_vbGeneration = s_shadowVbGeneration;
 	}
 
 	nShadowVertsInBuf += numVerts;
@@ -3544,7 +3591,11 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 				{	//update() added a dynamic shadow
 					//dynamic shadow columns don't need to wait in queue since they
 					//all use the same vertex buffer.  Flush them ASAP.
+					// GeneralsX @bugfix: INCR-проход записывает диапазоны в задачу
+					shadowDynamicTask->m_vbStart = -1;
+					s_activeDynamicTask = shadowDynamicTask;
 					shadow->RenderVolume(shadowDynamicTask->m_meshIndex,shadowDynamicTask->m_lightIndex);
+					s_activeDynamicTask = nullptr;
 					//move to next dynamic task
 					shadowDynamicTask=(W3DVolumetricShadowRenderTask *)shadowDynamicTask->m_nextTask;
 					numRenderedShadows++;
@@ -3591,13 +3642,19 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 
 		m_pDev->SetVertexShader(SHADOW_DYNAMIC_VOLUME_FVF);
 		//flush any dynamic shadow volumes
+		// GeneralsX @bugfix: DECRSAT-проход перерисовывает диапазоны INCR-прохода
+		// (без повторной записи из уже затёртого CPU-силуэта)
+		s_reuseDynamicGeometry = TRUE;
 		shadowDynamicTask=m_dynamicShadowVolumesToRender;
 		while (shadowDynamicTask)
 		{	//dynamic shadow columns don't need to wait in queue since they
 			//all use the same vertex buffer.  Flush them ASAP.
+			s_activeDynamicTask = shadowDynamicTask;
 			shadowDynamicTask->m_parentShadow->RenderVolume(shadowDynamicTask->m_meshIndex,shadowDynamicTask->m_lightIndex);
 			shadowDynamicTask=(W3DVolumetricShadowRenderTask *)shadowDynamicTask->m_nextTask;
 		}
+		s_activeDynamicTask = nullptr;
+		s_reuseDynamicGeometry = FALSE;
 
 		//Reset all render tasks for next frame.
 		for (nextVb=TheW3DBufferManager->getNextVertexBuffer(nullptr,W3DBufferManager::VBM_FVF_XYZ);nextVb != nullptr; nextVb=TheW3DBufferManager->getNextVertexBuffer(nextVb,W3DBufferManager::VBM_FVF_XYZ))

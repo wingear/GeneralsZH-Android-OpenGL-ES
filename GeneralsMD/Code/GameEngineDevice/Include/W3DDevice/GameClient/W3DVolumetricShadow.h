@@ -43,6 +43,17 @@ struct W3DVolumetricShadowRenderTask : public W3DBufferManager::W3DRenderTask
 	W3DVolumetricShadow	*m_parentShadow;		///<main casting object to which this volume belongs.
 	UnsignedByte		m_meshIndex;		///<mesh index of volume within parent to render.
 	UnsignedByte		m_lightIndex;		///<light index of volume within parent to render.
+	// GeneralsX @bugfix: диапазоны общего динамического VB/IB, записанные
+	// INCR-проходом. DECRSAT-проход перерисовывает ИХ ЖЕ вместо повторной
+	// записи: CPU-геометрия силуэта (shared scratch) к этому моменту уже
+	// перезаписана Update()-ами следующих теней — повторная запись давала
+	// ДРУГОЙ объём, декремент падал мимо инкремента → вечные тёмные колонны
+	// у анимированных кастеров (авиация, пехота).
+	Int					m_vbStart;			///<база вершин в динамическом VB (-1 = не записано)
+	Int					m_ibStart;			///<стартовый индекс в динамическом IB
+	Int					m_numVerts;
+	Int					m_numPolys;
+	Int					m_vbGeneration;		///<виток DISCARD на момент записи
 };
 
 // ShadowManager -------------------------------------------------------------

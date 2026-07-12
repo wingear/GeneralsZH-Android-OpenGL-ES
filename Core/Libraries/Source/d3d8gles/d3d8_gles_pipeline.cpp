@@ -643,20 +643,34 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 	// восстановить состояние из m_rs (оверрайд предыдущего draw снять).
 	if (m_diagStencilVis != 0) {
 		const DWORD pass = m_rs[D3DRS_STENCILPASS];
-		// 95/96 фильтруют по fvf=XYZ (только объёмы, без теней-декалей) и глушат куллинг
-		const bool volOnly = (m_diagStencilVis == 95 || m_diagStencilVis == 96);
+		// 95/96 фильтруют по fvf=XYZ (только объёмы, без теней-декалей) и глушат куллинг;
+		// 94 = ОБА прохода в одном кадре: INCR → красный канал, DECRSAT → синий;
+		// 93 = как 94, но ещё и без depth-теста (изолировать z-расхождение).
+		const bool volOnly = (m_diagStencilVis >= 93 && m_diagStencilVis <= 96);
+		const bool dual = (m_diagStencilVis == 94 || m_diagStencilVis == 93);
 		const DWORD wantOp = (m_diagStencilVis == 98 || m_diagStencilVis == 95)
 		                     ? (DWORD)D3DSTENCILOP_INCR : (DWORD)D3DSTENCILOP_DECRSAT;
-		const bool hit = m_rs[D3DRS_STENCILENABLE] != 0 && pass == wantOp &&
-		                 (!volOnly || m_fvf == D3DFVF_XYZ);
+		const bool isVol = m_rs[D3DRS_STENCILENABLE] != 0 &&
+		                   (pass == D3DSTENCILOP_INCR || pass == D3DSTENCILOP_DECRSAT) &&
+		                   (!volOnly || m_fvf == D3DFVF_XYZ);
+		const bool hit = isVol && (dual || pass == wantOp);
 		if (hit) {
-			glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+			if (dual) {
+				const bool incr = (pass == D3DSTENCILOP_INCR);
+				glColorMask(incr ? GL_TRUE : GL_FALSE, GL_FALSE, incr ? GL_FALSE : GL_TRUE, GL_TRUE);
+			} else {
+				glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+			}
 			glDisable(GL_BLEND);
 			if (volOnly)
 				glDisable(GL_CULL_FACE);   // отделить куллинг от геометрии
+			if (m_diagStencilVis == 93)
+				glDisable(GL_DEPTH_TEST);
 		} else {
 			if (volOnly && m_rs[D3DRS_CULLMODE] != D3DCULL_NONE)
 				glEnable(GL_CULL_FACE);
+			if (m_diagStencilVis == 93 && m_rs[D3DRS_ZENABLE])
+				glEnable(GL_DEPTH_TEST);
 			// m_rs==0 у нетронутого стейта — семантика D3D-дефолта = все каналы
 			const DWORD cwm = m_rs[D3DRS_COLORWRITEENABLE] ? m_rs[D3DRS_COLORWRITEENABLE] : 0xF;
 			glColorMask((cwm & 1) ? GL_TRUE : GL_FALSE, (cwm & 2) ? GL_TRUE : GL_FALSE,
@@ -990,10 +1004,25 @@ HRESULT GXDevice::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, UINT, UINT, UINT s
 	// Форензика теневых объёмов: логировать ДО early-return (ловим пропажу draw'ов)
 	if (m_diagFile && m_diagFrames > 0 && m_rs[D3DRS_STENCILENABLE] &&
 	    (m_rs[D3DRS_STENCILPASS] == D3DSTENCILOP_INCR || m_rs[D3DRS_STENCILPASS] == D3DSTENCILOP_DECRSAT)) {
-		fprintf(m_diagFile, "VOLGEO f=%d op=%lu fvf=%05lX base=%u si=%u pc=%u vb=%p ib=%p vbsz=%zu\n",
+		float v0[3] = {0}, v1[3] = {0}, vh[3] = {0};
+		if (m_vb) {
+			const size_t o0 = (size_t)m_ibBase * 12;
+			const UINT nv = primCount * 3;   // грубая верхняя граница
+			const size_t oh = o0 + (size_t)(nv / 2) * 12;
+			if (o0 + 24 <= m_vb->m_data.size()) {
+				memcpy(v0, m_vb->m_data.data() + o0, 12);
+				memcpy(v1, m_vb->m_data.data() + o0 + 12, 12);
+			}
+			if (oh + 12 <= m_vb->m_data.size())
+				memcpy(vh, m_vb->m_data.data() + oh, 12);
+		}
+		fprintf(m_diagFile, "VOLGEO f=%d op=%lu fvf=%05lX base=%u si=%u pc=%u vb=%p ib=%p vbsz=%zu "
+		        "w=%.1f,%.1f,%.1f r0=%.2f,%.2f,%.2f v0=%.1f,%.1f,%.1f v1=%.1f,%.1f,%.1f vh=%.1f,%.1f,%.1f\n",
 		        m_frameNo, (unsigned long)m_rs[D3DRS_STENCILPASS], (unsigned long)m_fvf,
 		        m_ibBase, startIndex, primCount, (void *)m_vb, (void *)m_ib,
-		        m_vb ? m_vb->m_data.size() : 0);
+		        m_vb ? m_vb->m_data.size() : 0,
+		        m_world._41, m_world._42, m_world._43, m_world._11, m_world._12, m_world._13,
+		        v0[0], v0[1], v0[2], v1[0], v1[1], v1[2], vh[0], vh[1], vh[2]);
 	}
 	if (!m_vb || !m_ib || !primCount) return D3D_OK;
 	m_vb->gx_upload();

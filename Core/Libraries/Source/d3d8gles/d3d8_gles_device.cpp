@@ -96,6 +96,8 @@ void GXDevice::gx_diag_poll()
 		if (--m_diagFrames == 0 && m_diagFile) {
 			fclose(m_diagFile);
 			m_diagFile = nullptr;
+			extern bool g_gxVerifyUploads;
+			g_gxVerifyUploads = false;
 			GXLOG("diag dump complete (frame %d)", m_frameNo);
 		}
 		return;
@@ -115,9 +117,10 @@ void GXDevice::gx_diag_poll()
 		frames = 3;
 	fclose(f);
 	remove(flag);
-	// 95..99: визуализация стенсил-проходов теневых объёмов (97 = DECRSAT,
-	// 98 = INCR, 96/95 = DECRSAT/INCR только-объёмы без куллинга, 99 = выкл).
-	if (frames >= 95 && frames <= 99) {
+	// 94..99: визуализация стенсил-проходов теневых объёмов (97 = DECRSAT,
+	// 98 = INCR, 96/95 = DECRSAT/INCR только-объёмы без куллинга,
+	// 94 = оба прохода: INCR→R, DECRSAT→B; 99 = выкл).
+	if (frames >= 94 && frames <= 99) {
 		m_diagStencilVis = (frames == 99) ? 0 : frames;
 		GXLOG("stencil vis mode = %d", m_diagStencilVis);
 		return;
@@ -127,6 +130,8 @@ void GXDevice::gx_diag_poll()
 	m_diagFile = fopen(dump, "w");
 	if (m_diagFile) {
 		m_diagFrames = frames;
+		extern bool g_gxVerifyUploads;
+		g_gxVerifyUploads = true;   // сверка выгрузок буферов, пока идёт дамп
 		GXLOG("diag dump armed: %d frames -> %s", frames, dump);
 	}
 }
