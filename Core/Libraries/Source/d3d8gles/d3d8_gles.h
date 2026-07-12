@@ -389,6 +389,7 @@ private:
 	int m_diagFrames = 0;
 	int m_frameNo = 0;
 	int m_drawNo = 0;
+	int m_diagStencilVis = 0;   // 97/98: подсветить DECRSAT/INCR-проход теней цветом
 };
 
 /*****************************************************************************

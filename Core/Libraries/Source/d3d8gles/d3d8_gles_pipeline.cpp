@@ -584,6 +584,13 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 		        (unsigned long)m_tss[1][D3DTSS_ALPHAARG2],
 		        (unsigned long)m_tss[0][D3DTSS_TEXCOORDINDEX], (unsigned long)m_tss[1][D3DTSS_TEXCOORDINDEX],
 		        (unsigned long)m_tss[0][D3DTSS_TEXTURETRANSFORMFLAGS], (unsigned long)m_tss[1][D3DTSS_TEXTURETRANSFORMFLAGS]);
+		// стенсил+cull: отладка объёмных теней (проходы INCR/DECR по фронт/бэк фейсам)
+		fprintf(m_diagFile, " cm=%lu se=%lu sfn=%lu sref=%lX smsk=%lX swm=%lX sop=%lu/%lu/%lu",
+		        (unsigned long)m_rs[D3DRS_CULLMODE], (unsigned long)m_rs[D3DRS_STENCILENABLE],
+		        (unsigned long)m_rs[D3DRS_STENCILFUNC], (unsigned long)m_rs[D3DRS_STENCILREF],
+		        (unsigned long)m_rs[D3DRS_STENCILMASK], (unsigned long)m_rs[D3DRS_STENCILWRITEMASK],
+		        (unsigned long)m_rs[D3DRS_STENCILFAIL], (unsigned long)m_rs[D3DRS_STENCILZFAIL],
+		        (unsigned long)m_rs[D3DRS_STENCILPASS]);
 		for (int st = 0; st < 2; ++st) {
 			if (m_tex[st])
 				fprintf(m_diagFile, " t%d=%p:%ux%u:f%d:gl%u:um%X", st, (void *)m_tex[st],
@@ -629,6 +636,33 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 			while (glGetError() != GL_NO_ERROR) {}   // не портим GX_GLCHECK хвостами
 		}
 		++m_drawNo;
+	}
+
+	// Диаг-режим 97/98: подсветить геометрию DECRSAT/INCR-прохода теневых
+	// объёмов (colormask+blend принудительно). Вне подсвечиваемого draw —
+	// восстановить состояние из m_rs (оверрайд предыдущего draw снять).
+	if (m_diagStencilVis != 0) {
+		const DWORD pass = m_rs[D3DRS_STENCILPASS];
+		// 95/96 фильтруют по fvf=XYZ (только объёмы, без теней-декалей) и глушат куллинг
+		const bool volOnly = (m_diagStencilVis == 95 || m_diagStencilVis == 96);
+		const DWORD wantOp = (m_diagStencilVis == 98 || m_diagStencilVis == 95)
+		                     ? (DWORD)D3DSTENCILOP_INCR : (DWORD)D3DSTENCILOP_DECRSAT;
+		const bool hit = m_rs[D3DRS_STENCILENABLE] != 0 && pass == wantOp &&
+		                 (!volOnly || m_fvf == D3DFVF_XYZ);
+		if (hit) {
+			glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+			glDisable(GL_BLEND);
+			if (volOnly)
+				glDisable(GL_CULL_FACE);   // отделить куллинг от геометрии
+		} else {
+			if (volOnly && m_rs[D3DRS_CULLMODE] != D3DCULL_NONE)
+				glEnable(GL_CULL_FACE);
+			// m_rs==0 у нетронутого стейта — семантика D3D-дефолта = все каналы
+			const DWORD cwm = m_rs[D3DRS_COLORWRITEENABLE] ? m_rs[D3DRS_COLORWRITEENABLE] : 0xF;
+			glColorMask((cwm & 1) ? GL_TRUE : GL_FALSE, (cwm & 2) ? GL_TRUE : GL_FALSE,
+			            (cwm & 4) ? GL_TRUE : GL_FALSE, (cwm & 8) ? GL_TRUE : GL_FALSE);
+			m_rs[D3DRS_ALPHABLENDENABLE] ? glEnable(GL_BLEND) : glDisable(GL_BLEND);
+		}
 	}
 	return true;
 }
@@ -953,6 +987,14 @@ HRESULT GXDevice::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex, UINT pr
 
 HRESULT GXDevice::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, UINT, UINT, UINT startIndex, UINT primCount)
 {
+	// Форензика теневых объёмов: логировать ДО early-return (ловим пропажу draw'ов)
+	if (m_diagFile && m_diagFrames > 0 && m_rs[D3DRS_STENCILENABLE] &&
+	    (m_rs[D3DRS_STENCILPASS] == D3DSTENCILOP_INCR || m_rs[D3DRS_STENCILPASS] == D3DSTENCILOP_DECRSAT)) {
+		fprintf(m_diagFile, "VOLGEO f=%d op=%lu fvf=%05lX base=%u si=%u pc=%u vb=%p ib=%p vbsz=%zu\n",
+		        m_frameNo, (unsigned long)m_rs[D3DRS_STENCILPASS], (unsigned long)m_fvf,
+		        m_ibBase, startIndex, primCount, (void *)m_vb, (void *)m_ib,
+		        m_vb ? m_vb->m_data.size() : 0);
+	}
 	if (!m_vb || !m_ib || !primCount) return D3D_OK;
 	m_vb->gx_upload();
 	m_ib->gx_upload();

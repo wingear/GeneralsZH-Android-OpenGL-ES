@@ -5,7 +5,9 @@ UINT GXDirect3D8::GetAdapterCount() { return 1; }
 HRESULT GXDirect3D8::GetAdapterDisplayMode(UINT, D3DDISPLAYMODE *m)
 {
 	if (!m) return D3DERR_INVALIDCALL;
-	const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
+	// GX-ASAN: SDL_GetCurrentDisplayMode отдаёт тегированный (TBI) указатель — снимаем
+	// тег перед чтением полей (dm->w/h) инструментированным кодом.
+	const SDL_DisplayMode *dm = (const SDL_DisplayMode *)gx_untag_ptr(SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay()));
 	m->Width  = dm ? (UINT)dm->w : 1080;
 	m->Height = dm ? (UINT)dm->h : 2392;
 	m->RefreshRate = dm ? (UINT)dm->refresh_rate : 60;

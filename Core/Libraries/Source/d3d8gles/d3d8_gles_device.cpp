@@ -115,6 +115,13 @@ void GXDevice::gx_diag_poll()
 		frames = 3;
 	fclose(f);
 	remove(flag);
+	// 95..99: визуализация стенсил-проходов теневых объёмов (97 = DECRSAT,
+	// 98 = INCR, 96/95 = DECRSAT/INCR только-объёмы без куллинга, 99 = выкл).
+	if (frames >= 95 && frames <= 99) {
+		m_diagStencilVis = (frames == 99) ? 0 : frames;
+		GXLOG("stencil vis mode = %d", m_diagStencilVis);
+		return;
+	}
 	char dump[1024];
 	snprintf(dump, sizeof(dump), "%s/gx_drawdump.txt", base);
 	m_diagFile = fopen(dump, "w");
