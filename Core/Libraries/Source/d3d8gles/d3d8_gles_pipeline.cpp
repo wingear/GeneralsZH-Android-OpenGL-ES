@@ -862,9 +862,17 @@ HRESULT GXDevice::SetRenderState(D3DRENDERSTATETYPE state, DWORD value)
 	case D3DRS_STENCILFUNC:
 	case D3DRS_STENCILREF:
 	case D3DRS_STENCILMASK: {
+		// D3D8 сравнивает (ref & mask) OP (stencil & mask), усечённые до битности
+		// стенсила. КРИТИЧНО маскировать ref до 8 бит: движок шлёт 0x80808080,
+		// который как знаковый GLint отрицателен и клампится GL в 0 — из-за этого
+		// GEQUAL-тест валил ВЕСЬ второй (DECRSAT) проход теневых объёмов, объём
+		// оставался закрашенным целиком («труба» от объекта до земли).
+		// Маску передаём КАК ЕСТЬ: mask=0 в D3D означает «всегда истинно»
+		// ((ref&0) OP (s&0)) — в GL семантика та же, подменять на 0xFF..F нельзя.
 		const DWORD fn = m_rs[D3DRS_STENCILFUNC];
 		glStencilFunc((fn >= 1 && fn <= 8) ? GL_NEVER + (fn - 1) : GL_ALWAYS,
-		              (GLint)m_rs[D3DRS_STENCILREF], m_rs[D3DRS_STENCILMASK] ? m_rs[D3DRS_STENCILMASK] : 0xFFFFFFFFu);
+		              (GLint)(m_rs[D3DRS_STENCILREF] & 0xFFu),
+		              m_rs[D3DRS_STENCILMASK] & 0xFFu);
 		break;
 	}
 	case D3DRS_STENCILWRITEMASK:
@@ -1042,13 +1050,30 @@ HRESULT GXDevice::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, UINT, UINT, UINT s
 			if (oh + 12 <= m_vb->m_data.size())
 				memcpy(vh, m_vb->m_data.data() + oh, 12);
 		}
+		// Фактическое GL-состояние на момент draw (ловим рассинхрон m_rs↔GL)
+		GLboolean glDm = GL_FALSE;
+		GLint glDf = 0, glSp = 0, glSf = 0, glSzf = 0, glSref = 0, glSmask = 0, glSwm = 0;
+		GLboolean glCull = glIsEnabled(GL_CULL_FACE);
+		GLboolean glDt = glIsEnabled(GL_DEPTH_TEST);
+		GLboolean glSt = glIsEnabled(GL_STENCIL_TEST);
+		glGetBooleanv(GL_DEPTH_WRITEMASK, &glDm);
+		glGetIntegerv(GL_DEPTH_FUNC, &glDf);
+		glGetIntegerv(GL_STENCIL_PASS_DEPTH_PASS, &glSp);
+		glGetIntegerv(GL_STENCIL_FAIL, &glSf);
+		glGetIntegerv(GL_STENCIL_PASS_DEPTH_FAIL, &glSzf);
+		glGetIntegerv(GL_STENCIL_REF, &glSref);
+		glGetIntegerv(GL_STENCIL_VALUE_MASK, &glSmask);
+		glGetIntegerv(GL_STENCIL_WRITEMASK, &glSwm);
 		fprintf(m_diagFile, "VOLGEO f=%d op=%lu fvf=%05lX base=%u si=%u pc=%u vb=%p ib=%p vbsz=%zu "
-		        "w=%.1f,%.1f,%.1f r0=%.2f,%.2f,%.2f v0=%.1f,%.1f,%.1f v1=%.1f,%.1f,%.1f vh=%.1f,%.1f,%.1f\n",
+		        "w=%.1f,%.1f,%.1f r0=%.2f,%.2f,%.2f v0=%.1f,%.1f,%.1f v1=%.1f,%.1f,%.1f vh=%.1f,%.1f,%.1f "
+		        "GL[dm=%d df=%04X dt=%d cull=%d st=%d sp=%04X sf=%04X szf=%04X sref=%X smask=%X swm=%X]\n",
 		        m_frameNo, (unsigned long)m_rs[D3DRS_STENCILPASS], (unsigned long)m_fvf,
 		        m_ibBase, startIndex, primCount, (void *)m_vb, (void *)m_ib,
 		        m_vb ? m_vb->m_data.size() : 0,
 		        m_world._41, m_world._42, m_world._43, m_world._11, m_world._12, m_world._13,
-		        v0[0], v0[1], v0[2], v1[0], v1[1], v1[2], vh[0], vh[1], vh[2]);
+		        v0[0], v0[1], v0[2], v1[0], v1[1], v1[2], vh[0], vh[1], vh[2],
+		        (int)glDm, glDf, (int)glDt, (int)glCull, (int)glSt,
+		        glSp, glSf, glSzf, glSref, glSmask, glSwm);
 	}
 	if (!m_vb || !m_ib || !primCount) return D3D_OK;
 	m_vb->gx_upload();
