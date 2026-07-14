@@ -92,7 +92,12 @@ GXTexture::~GXTexture()
 	if (SDL_GL_GetCurrentContext()) {
 		if (m_fbo) glDeleteFramebuffers(1, &m_fbo);
 		if (m_depthRbo) glDeleteRenderbuffers(1, &m_depthRbo);
-		if (m_gl) glDeleteTextures(1, &m_gl);
+		if (m_gl) {
+			glDeleteTextures(1, &m_gl);
+			// имя может быть перевыдано новой текстуре — кэш биндингов девайса
+			// счёл бы её «уже привязанной»
+			g_gxTexBindDirty = true;
+		}
 	}
 }
 
@@ -122,6 +127,7 @@ GLuint GXTexture::gx_ensure_rt()
 	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_depthRbo);
 	const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	g_gxTexBindDirty = true;   // биндили текстуру мимо кэша девайса
 	if (status != GL_FRAMEBUFFER_COMPLETE) {
 		GXWARN("FBO incomplete: 0x%x (%ux%u)", status, d.Width, d.Height);
 		return 0;
@@ -175,8 +181,8 @@ void GXTexture::gx_upload_level(UINT level)
 	std::vector<uint8_t> rgba((size_t)d.Width * d.Height * 4);
 	gx_convert_to_rgba(d.Format, s->m_bits.data(),
 	                   gx_surface_pitch(d.Format, d.Width), d.Width, d.Height, rgba.data());
-	GLint prev = 0;
-	glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
+	// Биндим без save/restore (glGetIntegerv — синхронизация с драйвером в горячем
+	// пути шрифтов/террейна); кэш биндингов девайса сбрасывается флагом.
 	if (!m_gl) {
 		glGenTextures(1, &m_gl);
 		glBindTexture(GL_TEXTURE_2D, m_gl);
@@ -190,7 +196,7 @@ void GXTexture::gx_upload_level(UINT level)
 	}
 	glTexImage2D(GL_TEXTURE_2D, (GLint)level, GL_RGBA, (GLsizei)d.Width, (GLsizei)d.Height,
 	             0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
-	glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
+	g_gxTexBindDirty = true;
 	m_dirtyMask &= ~(1u << level);
 	if (level < 32)
 		m_uploadedMask |= (1u << level);
@@ -207,10 +213,16 @@ void GXTexture::gx_upload_level(UINT level)
  * Буферы: выгрузка всей системной копии на Unlock/bind. Орфанинг/диапазоны — G4 (перф).
  */
 
-// Полный орфан-аплоад (glBufferData всей CPU-копии) — единственный путь,
-// стабильный на Mali: glBufferSubData в читаемый GPU буфер стопорит
-// драйвер, UNSYNCHRONIZED-маппинг рвёт геометрию в полёте (мерцающие
-// тени зданий). Орфанинг переносит синхронизацию на драйвер.
+// Сигналы «биндинги менялись мимо кэшей девайса» — gx_apply_state сбрасывает
+// свои applied-тени при взведённом флаге (выгрузки биндят буферы/текстуры).
+bool g_gxBufBindDirty = false;
+bool g_gxTexBindDirty = false;
+
+// Полный орфан-аплоад (glBufferData) — единственный путь, стабильный на Mali:
+// glBufferSubData в читаемый GPU буфер стопорит драйвер, UNSYNCHRONIZED-маппинг
+// рвёт геометрию в полёте (мерцающие тени зданий). Орфанинг переносит
+// синхронизацию на драйвер. Заливается только записанный префикс (HWM из Lock):
+// динамические пулы движка ёмкостью в сотни КБ гоняли десятки МБ/кадр впустую.
 void GXVertexBuffer::gx_upload()
 {
 	if (!SDL_GL_GetCurrentContext())
@@ -220,11 +232,10 @@ void GXVertexBuffer::gx_upload()
 	else if (!m_dirty)
 		return;
 	const GLenum usage = (m_usage & D3DUSAGE_DYNAMIC) ? GL_STREAM_DRAW : GL_STATIC_DRAW;
-	GLint prev = 0;
-	glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev);
+	const GLsizeiptr len = (GLsizeiptr)(m_hwm ? m_hwm : m_data.size());
 	glBindBuffer(GL_ARRAY_BUFFER, m_gl);
-	glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)m_data.size(), m_data.data(), usage);
-	glBindBuffer(GL_ARRAY_BUFFER, (GLuint)prev);
+	glBufferData(GL_ARRAY_BUFFER, len, m_data.data(), usage);
+	g_gxBufBindDirty = true;
 	m_dirty = false;
 	GX_GLCHECK();
 }
@@ -245,11 +256,10 @@ void GXIndexBuffer::gx_upload()
 	else if (!m_dirty)
 		return;
 	const GLenum usage = (m_usage & D3DUSAGE_DYNAMIC) ? GL_STREAM_DRAW : GL_STATIC_DRAW;
-	GLint prev = 0;
-	glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &prev);
+	const GLsizeiptr len = (GLsizeiptr)(m_hwm ? m_hwm : m_data.size());
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_gl);
-	glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)m_data.size(), m_data.data(), usage);
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, (GLuint)prev);
+	glBufferData(GL_ELEMENT_ARRAY_BUFFER, len, m_data.data(), usage);
+	g_gxBufBindDirty = true;
 	m_dirty = false;
 	GX_GLCHECK();
 }

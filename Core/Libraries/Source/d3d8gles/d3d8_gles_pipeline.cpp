@@ -369,29 +369,77 @@ bool GXDevice::gx_ensure_program()
 	return true;
 }
 
+// Сброс всех applied-теней GL-состояния: зовётся после чужеродного GL
+// (fps-оверлей пишет юниформы/атрибуты/стейты напрямую). Только память —
+// GL не трогает, поэтому безопасен и без контекста.
+void GXDevice::gx_invalidate_gl_caches()
+{
+	g_uniformCacheValid = false;
+	memset(m_rsAppliedValid, 0, sizeof(m_rsAppliedValid));
+	m_appliedXformGen = m_appliedWorldGen = m_appliedLightGen = 0;
+	m_appliedTexMatGen[0] = m_appliedTexMatGen[1] = 0;
+	m_appliedWVKind = m_appliedTexMatKind[0] = m_appliedTexMatKind[1] = 0;
+	m_appliedRhw = m_appliedLightingOn = m_appliedCv = -1;
+	m_appliedUvSrc[0] = m_appliedUvSrc[1] = -1;
+	m_appliedUvProj[0] = m_appliedUvProj[1] = -1;
+	m_appliedTexBound[0] = m_appliedTexBound[1] = -1;
+	m_appliedScreenW = m_appliedScreenH = -1;
+	m_appliedFlip = 0.0f;
+	m_appliedTexId[0] = m_appliedTexId[1] = (GLuint)-1;
+	m_appliedProg = 0;
+	m_attrVbo = (GLuint)-1;
+	m_attrBase = (const uint8_t *)(size_t)-1;
+	m_attrStride = 0;
+	m_attrFvf = 0xFFFFFFFFu;
+	m_attrLit = -1;
+	m_appliedIbo = (GLuint)-1;
+}
+
 // vertexBase — байтовое смещение начала вершины 0 в VBO (BaseVertexIndex без
 // glDrawElementsBaseVertex, которого нет в ES 3.0).
+// Каждый GL-вызов здесь умножается на ~2000 draw/кадр, поэтому всё уходит в GL
+// только при расхождении с applied-тенью (меню: ~35 вызовов/draw → единицы).
 bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo)
 {
 	if (!gx_ensure_program())
 		return false;
-	glUseProgram(m_prog);
+	if (m_appliedProg != m_prog) {
+		glUseProgram(m_prog);
+		m_appliedProg = m_prog;
+	}
 
 	const GXFvfLayout L = gx_parse_fvf(m_fvf);
 	const UINT effStride = stride ? stride : L.stride;
 
-	glUniform1i(m_locRhw, L.rhw ? 1 : 0);
-	glUniform2f(m_locScreen, (float)m_rtWidth, (float)m_rtHeight);
-	glUniform1f(m_locFlipY, m_curFbo ? -1.0f : 1.0f);
+	const int rhw = L.rhw ? 1 : 0;
+	if (m_appliedRhw != rhw) {
+		glUniform1i(m_locRhw, rhw);
+		m_appliedRhw = rhw;
+	}
+	if (m_appliedScreenW != (int)m_rtWidth || m_appliedScreenH != (int)m_rtHeight) {
+		glUniform2f(m_locScreen, (float)m_rtWidth, (float)m_rtHeight);
+		m_appliedScreenW = (int)m_rtWidth;
+		m_appliedScreenH = (int)m_rtHeight;
+	}
+	const float flip = m_curFbo ? -1.0f : 1.0f;
+	if (m_appliedFlip != flip) {
+		glUniform1f(m_locFlipY, flip);
+		m_appliedFlip = flip;
+	}
 	static const float kIdentity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 	if (!L.rhw) {
-		float wv[16], mvp[16];
-		gx_mat_mul(&m_world._11, &m_view._11, wv);
-		gx_mat_mul(wv, &m_proj._11, mvp);
-		glUniformMatrix4fv(m_locMVP, 1, GL_FALSE, mvp);
-		glUniformMatrix4fv(m_locWV, 1, GL_FALSE, wv);   // texgen camera-space
-	} else {
+		if (m_appliedWVKind != 1 || m_appliedXformGen != m_xformGen) {
+			float wv[16], mvp[16];
+			gx_mat_mul(&m_world._11, &m_view._11, wv);
+			gx_mat_mul(wv, &m_proj._11, mvp);
+			glUniformMatrix4fv(m_locMVP, 1, GL_FALSE, mvp);
+			glUniformMatrix4fv(m_locWV, 1, GL_FALSE, wv);   // texgen camera-space
+			m_appliedWVKind = 1;
+			m_appliedXformGen = m_xformGen;
+		}
+	} else if (m_appliedWVKind != 2) {
 		glUniformMatrix4fv(m_locWV, 1, GL_FALSE, kIdentity);
+		m_appliedWVKind = 2;
 	}
 
 	// Источник UV и текстурная матрица per-stage: набор 0/1, texgen
@@ -409,126 +457,193 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 		}
 		const DWORD ttf = m_tss[st][D3DTSS_TEXTURETRANSFORMFLAGS];
 		uvProj[st] = ((ttf & D3DTTFF_PROJECTED) != 0 && (ttf & 0xFF) == D3DTTFF_COUNT3) ? 3 : 0;
-		glUniformMatrix4fv(m_locUVMat[st], 1, GL_FALSE, ttf != 0 ? &m_texMat[st]._11 : kIdentity);
+		const int matKind = ttf != 0 ? 1 : 2;
+		if (m_appliedTexMatKind[st] != matKind ||
+		    (matKind == 1 && m_appliedTexMatGen[st] != m_texMatGen[st])) {
+			glUniformMatrix4fv(m_locUVMat[st], 1, GL_FALSE, matKind == 1 ? &m_texMat[st]._11 : kIdentity);
+			m_appliedTexMatKind[st] = matKind;
+			m_appliedTexMatGen[st] = m_texMatGen[st];
+		}
 	}
-	glUniform2i(m_locUVSrc, uvSrc[0], uvSrc[1]);
-	glUniform2i(m_locUVProj, uvProj[0], uvProj[1]);
+	if (m_appliedUvSrc[0] != uvSrc[0] || m_appliedUvSrc[1] != uvSrc[1]) {
+		glUniform2i(m_locUVSrc, uvSrc[0], uvSrc[1]);
+		m_appliedUvSrc[0] = uvSrc[0];
+		m_appliedUvSrc[1] = uvSrc[1];
+	}
+	if (m_appliedUvProj[0] != uvProj[0] || m_appliedUvProj[1] != uvProj[1]) {
+		glUniform2i(m_locUVProj, uvProj[0], uvProj[1]);
+		m_appliedUvProj[0] = uvProj[0];
+		m_appliedUvProj[1] = uvProj[1];
+	}
 
-	glBindBuffer(GL_ARRAY_BUFFER, vbo);
-	glVertexAttribPointer(0, L.rhw ? 4 : 3, GL_FLOAT, GL_FALSE, (GLsizei)effStride, vertexBase + L.posOffset);
-	glEnableVertexAttribArray(0);
-	if (L.diffuseOffset >= 0) {
-		glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, (GLsizei)effStride, vertexBase + L.diffuseOffset);
-		glEnableVertexAttribArray(2);
-	} else {
-		glDisableVertexAttribArray(2);
-		glVertexAttrib4f(2, 1.0f, 1.0f, 1.0f, 1.0f);   // .bgra от белого — белый
+	// Вершинный свет (directional-подмножество D3D fixed-function)
+	const bool lighting = m_rs[D3DRS_LIGHTING] && !L.rhw && L.normalOffset >= 0;
+
+	// Конфигурация атрибутов: пойнтеры имя-относительные (VBO+offset), валидны,
+	// пока не сменились буфер/раскладка/база — орфан glBufferData их НЕ рушит.
+	if (m_attrVbo != vbo || m_attrBase != vertexBase || m_attrStride != effStride ||
+	    m_attrFvf != m_fvf || m_attrLit != (lighting ? 1 : 0)) {
+		m_attrVbo = vbo;
+		m_attrBase = vertexBase;
+		m_attrStride = effStride;
+		m_attrFvf = m_fvf;
+		m_attrLit = lighting ? 1 : 0;
+		glBindBuffer(GL_ARRAY_BUFFER, vbo);
+		glVertexAttribPointer(0, L.rhw ? 4 : 3, GL_FLOAT, GL_FALSE, (GLsizei)effStride, vertexBase + L.posOffset);
+		glEnableVertexAttribArray(0);
+		if (L.diffuseOffset >= 0) {
+			glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, (GLsizei)effStride, vertexBase + L.diffuseOffset);
+			glEnableVertexAttribArray(2);
+		} else {
+			glDisableVertexAttribArray(2);
+			glVertexAttrib4f(2, 1.0f, 1.0f, 1.0f, 1.0f);   // .bgra от белого — белый
+		}
+		if (lighting) {
+			glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, (GLsizei)effStride, vertexBase + L.normalOffset);
+			glEnableVertexAttribArray(1);
+		} else {
+			glDisableVertexAttribArray(1);
+		}
+		if (L.uv0Offset >= 0) {
+			glVertexAttribPointer(3, L.uv0Size, GL_FLOAT, GL_FALSE, (GLsizei)effStride, vertexBase + L.uv0Offset);
+			glEnableVertexAttribArray(3);
+		} else {
+			glDisableVertexAttribArray(3);
+		}
+		if (L.uv1Offset >= 0) {
+			glVertexAttribPointer(4, L.uv1Size, GL_FLOAT, GL_FALSE, (GLsizei)effStride, vertexBase + L.uv1Offset);
+			glEnableVertexAttribArray(4);
+		} else {
+			glDisableVertexAttribArray(4);
+		}
 	}
 	++g_gxDrawCalls;
 	if (m_tex[0]) ++g_gxTexturedDraws;
 
-	// Вершинный свет (directional-подмножество D3D fixed-function)
-	const bool lighting = m_rs[D3DRS_LIGHTING] && !L.rhw && L.normalOffset >= 0;
-	glUniform1i(m_locLighting, lighting ? 1 : 0);
+	if (m_appliedLightingOn != (lighting ? 1 : 0)) {
+		glUniform1i(m_locLighting, lighting ? 1 : 0);
+		m_appliedLightingOn = lighting ? 1 : 0;
+	}
 	if (lighting) {
-		glUniformMatrix4fv(m_locWorld, 1, GL_FALSE, &m_world._11);
-		glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, (GLsizei)effStride, vertexBase + L.normalOffset);
-		glEnableVertexAttribArray(1);
+		if (m_appliedWorldGen != m_xformGen) {
+			glUniformMatrix4fv(m_locWorld, 1, GL_FALSE, &m_world._11);
+			m_appliedWorldGen = m_xformGen;
+		}
 		// Источники цветов материала (D3DRS_*MATERIALSOURCE): вершинный COLOR1
 		// только при COLORVERTEX и наличии diffuse в FVF; COLOR2 (specular) не
 		// носим — материал. Порядок ivec3: diffuse, ambient, emissive.
-		const bool cv = m_rs[D3DRS_COLORVERTEX] != 0 && L.diffuseOffset >= 0;
-		auto matSrc = [&](DWORD rs) -> GLint {
-			return (cv && m_rs[rs] == D3DMCS_COLOR1) ? 1 : 0;
-		};
-		glUniform3i(m_locMatSrc, matSrc(D3DRS_DIFFUSEMATERIALSOURCE),
-		            matSrc(D3DRS_AMBIENTMATERIALSOURCE), matSrc(D3DRS_EMISSIVEMATERIALSOURCE));
-		glUniform3f(m_locMatAmbient, m_material.Ambient.r, m_material.Ambient.g, m_material.Ambient.b);
-		glUniform3f(m_locMatEmissive, m_material.Emissive.r, m_material.Emissive.g, m_material.Emissive.b);
-		// ambient-сумма: глобальный RS_AMBIENT + Σ Ambient включённых источников
-		const DWORD ambRS = m_rs[D3DRS_AMBIENT];
-		float ambSum[3] = {
-			((ambRS >> 16) & 0xFF) / 255.0f,
-			((ambRS >> 8) & 0xFF) / 255.0f,
-			(ambRS & 0xFF) / 255.0f,
-		};
-		float posdir[16] = {}, cols[12] = {}, atts[16] = {};
-		int n = 0;
-		for (int i = 0; i < 4 && n < 4; ++i) {
-			if (!(m_lightMask & (1u << i))) continue;
-			const D3DLIGHT8 &lt = m_lights[i];
-			ambSum[0] += lt.Ambient.r;
-			ambSum[1] += lt.Ambient.g;
-			ambSum[2] += lt.Ambient.b;
-			if (lt.Type == D3DLIGHT_DIRECTIONAL) {
-				const float len = sqrtf(lt.Direction.x * lt.Direction.x + lt.Direction.y * lt.Direction.y + lt.Direction.z * lt.Direction.z);
-				const float inv = len > 0.0f ? 1.0f / len : 0.0f;
-				posdir[n * 4 + 0] = lt.Direction.x * inv;
-				posdir[n * 4 + 1] = lt.Direction.y * inv;
-				posdir[n * 4 + 2] = lt.Direction.z * inv;
-				posdir[n * 4 + 3] = 0.0f;
-			} else {   // point (и spot как приближение точечного)
-				posdir[n * 4 + 0] = lt.Position.x;
-				posdir[n * 4 + 1] = lt.Position.y;
-				posdir[n * 4 + 2] = lt.Position.z;
-				posdir[n * 4 + 3] = 1.0f;
-				atts[n * 4 + 0] = lt.Attenuation0;
-				atts[n * 4 + 1] = lt.Attenuation1;
-				atts[n * 4 + 2] = lt.Attenuation2;
-				atts[n * 4 + 3] = lt.Range > 0.0f ? lt.Range : 1e9f;
+		// Весь блок света переезжает в GL только при смене lightGen (материал/
+		// источники/связанные RS) или cv (зависит от FVF текущего draw).
+		const int cv = (m_rs[D3DRS_COLORVERTEX] != 0 && L.diffuseOffset >= 0) ? 1 : 0;
+		if (m_appliedLightGen != m_lightGen || m_appliedCv != cv) {
+			m_appliedLightGen = m_lightGen;
+			m_appliedCv = cv;
+			auto matSrc = [&](DWORD rs) -> GLint {
+				return (cv && m_rs[rs] == D3DMCS_COLOR1) ? 1 : 0;
+			};
+			glUniform3i(m_locMatSrc, matSrc(D3DRS_DIFFUSEMATERIALSOURCE),
+			            matSrc(D3DRS_AMBIENTMATERIALSOURCE), matSrc(D3DRS_EMISSIVEMATERIALSOURCE));
+			glUniform3f(m_locMatAmbient, m_material.Ambient.r, m_material.Ambient.g, m_material.Ambient.b);
+			glUniform3f(m_locMatEmissive, m_material.Emissive.r, m_material.Emissive.g, m_material.Emissive.b);
+			// ambient-сумма: глобальный RS_AMBIENT + Σ Ambient включённых источников
+			const DWORD ambRS = m_rs[D3DRS_AMBIENT];
+			float ambSum[3] = {
+				((ambRS >> 16) & 0xFF) / 255.0f,
+				((ambRS >> 8) & 0xFF) / 255.0f,
+				(ambRS & 0xFF) / 255.0f,
+			};
+			float posdir[16] = {}, cols[12] = {}, atts[16] = {};
+			int n = 0;
+			for (int i = 0; i < 4 && n < 4; ++i) {
+				if (!(m_lightMask & (1u << i))) continue;
+				const D3DLIGHT8 &lt = m_lights[i];
+				ambSum[0] += lt.Ambient.r;
+				ambSum[1] += lt.Ambient.g;
+				ambSum[2] += lt.Ambient.b;
+				if (lt.Type == D3DLIGHT_DIRECTIONAL) {
+					const float len = sqrtf(lt.Direction.x * lt.Direction.x + lt.Direction.y * lt.Direction.y + lt.Direction.z * lt.Direction.z);
+					const float inv = len > 0.0f ? 1.0f / len : 0.0f;
+					posdir[n * 4 + 0] = lt.Direction.x * inv;
+					posdir[n * 4 + 1] = lt.Direction.y * inv;
+					posdir[n * 4 + 2] = lt.Direction.z * inv;
+					posdir[n * 4 + 3] = 0.0f;
+				} else {   // point (и spot как приближение точечного)
+					posdir[n * 4 + 0] = lt.Position.x;
+					posdir[n * 4 + 1] = lt.Position.y;
+					posdir[n * 4 + 2] = lt.Position.z;
+					posdir[n * 4 + 3] = 1.0f;
+					atts[n * 4 + 0] = lt.Attenuation0;
+					atts[n * 4 + 1] = lt.Attenuation1;
+					atts[n * 4 + 2] = lt.Attenuation2;
+					atts[n * 4 + 3] = lt.Range > 0.0f ? lt.Range : 1e9f;
+				}
+				cols[n * 3 + 0] = lt.Diffuse.r;
+				cols[n * 3 + 1] = lt.Diffuse.g;
+				cols[n * 3 + 2] = lt.Diffuse.b;
+				++n;
 			}
-			cols[n * 3 + 0] = lt.Diffuse.r;
-			cols[n * 3 + 1] = lt.Diffuse.g;
-			cols[n * 3 + 2] = lt.Diffuse.b;
-			++n;
+			glUniform3fv(m_locAmbSum, 1, ambSum);
+			glUniform1i(m_locNumLights, n);
+			glUniform4fv(m_locLightPos, 4, posdir);
+			glUniform3fv(m_locLightCol, 4, cols);
+			glUniform4fv(m_locLightAtt, 4, atts);
+			glUniform4f(m_locMatDiffuse, m_material.Diffuse.r, m_material.Diffuse.g, m_material.Diffuse.b, m_material.Diffuse.a);
 		}
-		glUniform3fv(m_locAmbSum, 1, ambSum);
-		glUniform1i(m_locNumLights, n);
-		glUniform4fv(m_locLightPos, 4, posdir);
-		glUniform3fv(m_locLightCol, 4, cols);
-		glUniform4fv(m_locLightAtt, 4, atts);
-		glUniform4f(m_locMatDiffuse, m_material.Diffuse.r, m_material.Diffuse.g, m_material.Diffuse.b, m_material.Diffuse.a);
-	} else {
-		glDisableVertexAttribArray(1);
 	}
 
-	// UV-атрибуты
-	if (L.uv0Offset >= 0) {
-		glVertexAttribPointer(3, L.uv0Size, GL_FLOAT, GL_FALSE, (GLsizei)effStride, vertexBase + L.uv0Offset);
-		glEnableVertexAttribArray(3);
-	} else {
-		glDisableVertexAttribArray(3);
-	}
-	if (L.uv1Offset >= 0) {
-		glVertexAttribPointer(4, L.uv1Size, GL_FLOAT, GL_FALSE, (GLsizei)effStride, vertexBase + L.uv1Offset);
-		glEnableVertexAttribArray(4);
-	} else {
-		glDisableVertexAttribArray(4);
-	}
-
-	// Текстуры обоих стейджей + сэмплер-стейты из TSS (адресация/фильтры/мипы);
-	// применение — через кэш в GXTexture (не дёргаем GL без изменений).
+	// Текстуры обоих стейджей + сэмплер-стейты из TSS (адресация/фильтры/мипы).
+	// glActiveTexture/glBindTexture только при реальной смене привязки юнита;
+	// g_gxTexBindDirty = кто-то биндил мимо кэша (выгрузка уровня, захват кадра).
+	// Инвариант: после apply активный юнит — GL_TEXTURE0.
 	static const GLint addrMap[5] = {GL_REPEAT, GL_REPEAT, GL_MIRRORED_REPEAT, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE};
+	bool touchedUnit = false;
 	for (int st = 0; st < 2; ++st) {
-		glActiveTexture(GL_TEXTURE0 + st);
-		if (m_tex[st]) {
-			m_tex[st]->gx_bind();
-			const DWORD au = m_tss[st][D3DTSS_ADDRESSU], av = m_tss[st][D3DTSS_ADDRESSV];
-			GLint minF = GL_LINEAR;
-			if (m_tex[st]->gx_top_level() > 0) {
-				const DWORD mip = m_tss[st][D3DTSS_MIPFILTER];
-				if (mip == D3DTEXF_POINT)       minF = GL_LINEAR_MIPMAP_NEAREST;
-				else if (mip == D3DTEXF_LINEAR) minF = GL_LINEAR_MIPMAP_LINEAR;
+		GXTexture *t = m_tex[st];
+		if (!t) {
+			if (g_gxTexBindDirty || m_appliedTexId[st] != 0) {
+				glActiveTexture(GL_TEXTURE0 + st);
+				glBindTexture(GL_TEXTURE_2D, 0);
+				m_appliedTexId[st] = 0;
+				touchedUnit = true;
 			}
-			m_tex[st]->gx_sampler(addrMap[au < 5 ? au : 0], addrMap[av < 5 ? av : 0], minF,
-			                      m_tss[st][D3DTSS_MAGFILTER] == D3DTEXF_POINT ? GL_NEAREST : GL_LINEAR);
-		} else {
-			glBindTexture(GL_TEXTURE_2D, 0);
+			continue;
+		}
+		const bool needBind = g_gxTexBindDirty || t->gx_gl() == 0 || t->gx_dirty() ||
+		                      m_appliedTexId[st] != t->gx_gl();
+		if (needBind) {
+			glActiveTexture(GL_TEXTURE0 + st);
+			t->gx_bind();
+			m_appliedTexId[st] = t->gx_gl();
+			touchedUnit = true;
+		}
+		const DWORD au = m_tss[st][D3DTSS_ADDRESSU], av = m_tss[st][D3DTSS_ADDRESSV];
+		GLint minF = GL_LINEAR;
+		if (t->gx_top_level() > 0) {
+			const DWORD mip = m_tss[st][D3DTSS_MIPFILTER];
+			if (mip == D3DTEXF_POINT)       minF = GL_LINEAR_MIPMAP_NEAREST;
+			else if (mip == D3DTEXF_LINEAR) minF = GL_LINEAR_MIPMAP_LINEAR;
+		}
+		const GLint wrapS = addrMap[au < 5 ? au : 0], wrapT = addrMap[av < 5 ? av : 0];
+		const GLint magF = m_tss[st][D3DTSS_MAGFILTER] == D3DTEXF_POINT ? GL_NEAREST : GL_LINEAR;
+		if (t->gx_sampler_differs(wrapS, wrapT, minF, magF)) {
+			if (!needBind) {
+				glActiveTexture(GL_TEXTURE0 + st);   // текстура уже привязана к юниту
+				touchedUnit = true;
+			}
+			t->gx_sampler(wrapS, wrapT, minF, magF);
 		}
 	}
-	glActiveTexture(GL_TEXTURE0);
-	glUniform1i(m_locTex0Bound, m_tex[0] ? 1 : 0);
-	glUniform1i(m_locTex1Bound, m_tex[1] ? 1 : 0);
+	g_gxTexBindDirty = false;
+	if (touchedUnit)
+		glActiveTexture(GL_TEXTURE0);
+	if (m_appliedTexBound[0] != (m_tex[0] ? 1 : 0)) {
+		glUniform1i(m_locTex0Bound, m_tex[0] ? 1 : 0);
+		m_appliedTexBound[0] = m_tex[0] ? 1 : 0;
+	}
+	if (m_appliedTexBound[1] != (m_tex[1] ? 1 : 0)) {
+		glUniform1i(m_locTex1Bound, m_tex[1] ? 1 : 0);
+		m_appliedTexBound[1] = m_tex[1] ? 1 : 0;
+	}
 
 	// Комбайнер/альфа-тест/TCI/TFACTOR — юниформы только при изменении (кэш).
 	// Аргументы несут модификаторы COMPLEMENT (0x10) и ALPHAREPLICATE (0x20) —
@@ -623,12 +738,24 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 HRESULT GXDevice::SetTransform(D3DTRANSFORMSTATETYPE state, const D3DMATRIX *m)
 {
 	if (!m) return D3DERR_INVALIDCALL;
+	// Генерации инвалидируют кэш матричных юниформов; memcmp отсекает повторную
+	// установку того же значения (view/proj и текстурные матрицы шлются часто).
 	switch (state) {
-	case D3DTS_WORLD:      m_world = *m; break;
-	case D3DTS_VIEW:       m_view = *m; break;
-	case D3DTS_PROJECTION: m_proj = *m; break;
-	case D3DTS_TEXTURE0:   m_texMat[0] = *m; break;
-	case D3DTS_TEXTURE1:   m_texMat[1] = *m; break;
+	case D3DTS_WORLD:
+		if (memcmp(&m_world, m, sizeof(*m)) != 0) { m_world = *m; ++m_xformGen; }
+		break;
+	case D3DTS_VIEW:
+		if (memcmp(&m_view, m, sizeof(*m)) != 0) { m_view = *m; ++m_xformGen; }
+		break;
+	case D3DTS_PROJECTION:
+		if (memcmp(&m_proj, m, sizeof(*m)) != 0) { m_proj = *m; ++m_xformGen; }
+		break;
+	case D3DTS_TEXTURE0:
+		if (memcmp(&m_texMat[0], m, sizeof(*m)) != 0) { m_texMat[0] = *m; ++m_texMatGen[0]; }
+		break;
+	case D3DTS_TEXTURE1:
+		if (memcmp(&m_texMat[1], m, sizeof(*m)) != 0) { m_texMat[1] = *m; ++m_texMatGen[1]; }
+		break;
 	default: break;
 	}
 	return D3D_OK;
@@ -701,9 +828,12 @@ HRESULT GXDevice::SetRenderTarget(IDirect3DSurface8 *rt, IDirect3DSurface8 *)
 		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
 	}
 	glViewport(0, 0, (GLsizei)m_rtWidth, (GLsizei)m_rtHeight);
-	// Y-флип меняет winding — переприменить cull, если движок его задавал.
-	if (m_rs[D3DRS_CULLMODE])
+	// Y-флип меняет winding — переприменить cull, если движок его задавал
+	// (значение то же — снять валид-флаг, иначе ранний выход съест переприменение).
+	if (m_rs[D3DRS_CULLMODE]) {
+		m_rsAppliedValid[D3DRS_CULLMODE] = false;
 		SetRenderState(D3DRS_CULLMODE, m_rs[D3DRS_CULLMODE]);
+	}
 	GX_GLCHECK();
 	return D3D_OK;
 }
@@ -717,7 +847,15 @@ HRESULT GXDevice::SetTexture(DWORD stage, IDirect3DBaseTexture8 *tex)
 
 HRESULT GXDevice::SetRenderState(D3DRENDERSTATETYPE state, DWORD value)
 {
-	if ((UINT)state < 256) m_rs[state] = value;
+	if ((UINT)state < 256) {
+		m_rs[state] = value;
+		// Ранний выход: то же значение уже применено в GL. Валид-флаг снимают
+		// точки, трогающие GL мимо этого метода (Clear, оверлей, смена RT).
+		if (m_rsAppliedValid[state] && m_rsApplied[state] == value)
+			return D3D_OK;
+		m_rsApplied[state] = value;
+		m_rsAppliedValid[state] = true;
+	}
 	switch (state) {
 	case D3DRS_ALPHABLENDENABLE:
 		value ? glEnable(GL_BLEND) : glDisable(GL_BLEND);
@@ -811,6 +949,13 @@ HRESULT GXDevice::SetRenderState(D3DRENDERSTATETYPE state, DWORD value)
 			if (m_curFbo) frontCW = !frontCW;
 			glFrontFace(frontCW ? GL_CW : GL_CCW);
 		}
+		break;
+	case D3DRS_AMBIENT:
+	case D3DRS_COLORVERTEX:
+	case D3DRS_DIFFUSEMATERIALSOURCE:
+	case D3DRS_AMBIENTMATERIALSOURCE:
+	case D3DRS_EMISSIVEMATERIALSOURCE:
+		++m_lightGen;   // входят в блок световых юниформов (см. gx_apply_state)
 		break;
 	default: {
 		// незнакомый стейт: молча копим (семантика — G3), лог один раз на id
@@ -916,7 +1061,7 @@ void GXDevice::gx_draw_fps_overlay()
 	glDrawArrays(GL_TRIANGLES, 0, nv / 2);
 
 	// --- восстановить состояния по последним значениям движка ---
-	g_uniformCacheValid = false;   // оверлей писал юниформы напрямую
+	gx_invalidate_gl_caches();   // оверлей писал юниформы/атрибуты/стейты напрямую
 	SetRenderState(D3DRS_ZENABLE, m_rs[D3DRS_ZENABLE]);
 	SetRenderState(D3DRS_ZWRITEENABLE, m_rs[D3DRS_ZWRITEENABLE]);
 	SetRenderState(D3DRS_ALPHABLENDENABLE, m_rs[D3DRS_ALPHABLENDENABLE]);
@@ -952,7 +1097,12 @@ HRESULT GXDevice::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, UINT, UINT, UINT s
 	// BaseVertexIndex через смещение атрибутов (ES 3.0 без glDrawElementsBaseVertex)
 	if (!gx_apply_state((const uint8_t *)nullptr + (size_t)m_ibBase * m_vbStride, m_vbStride, m_vb->gx_gl()))
 		return D3D_OK;
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_ib->gx_gl());
+	const GLuint ibo = m_ib->gx_gl();
+	if (g_gxBufBindDirty || m_appliedIbo != ibo) {
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+		m_appliedIbo = ibo;
+		g_gxBufBindDirty = false;
+	}
 	glDrawElements(mode, count, GL_UNSIGNED_SHORT, (const void *)((size_t)startIndex * 2));
 	GX_GLCHECK();
 	return D3D_OK;
@@ -983,6 +1133,7 @@ HRESULT GXDevice::DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE type, UINT, UINT numVe
 	glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)numVertices * stride), data, GL_STREAM_DRAW);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_scratchIBO);
 	glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)count * (idx32 ? 4 : 2)), indexData, GL_STREAM_DRAW);
+	m_appliedIbo = m_scratchIBO;   // биндили напрямую — кэш индексного биндинга в курсе
 	if (!gx_apply_state(nullptr, stride, m_scratchVBO))
 		return D3D_OK;
 	glDrawElements(mode, count, idx32 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT, nullptr);

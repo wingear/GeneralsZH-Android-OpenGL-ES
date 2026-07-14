@@ -15,6 +15,11 @@ class GXDevice;
 class GXSurface;
 class GXTexture;
 
+// Сигналы «GL-биндинги менялись мимо draw-пути» (выгрузки буферов/текстур,
+// захват кадра, удаление текстур): gx_apply_state сбрасывает свои applied-тени.
+extern bool g_gxBufBindDirty;
+extern bool g_gxTexBindDirty;
+
 // Общая реализация IUnknown: интрузивный счётчик, delete при 0.
 // QueryInterface без разбора IID — движок запрашивает только сам интерфейс.
 #define GX_IUNKNOWN_IMPL \
@@ -89,7 +94,13 @@ public:
 	void gx_bind();                     // флаш dirtyMask + glBindTexture + MAX_LEVEL по загруженным мипам
 	// Применяет сэмплер-стейты только при изменении (текстура должна быть привязана).
 	void gx_sampler(GLint wrapS, GLint wrapT, GLint minF, GLint magF);
+	// Проверка без применения: нужен ли glTexParameteri (тогда звать gx_sampler
+	// с активным юнитом этой текстуры).
+	bool gx_sampler_differs(GLint wrapS, GLint wrapT, GLint minF, GLint magF) const {
+		return m_wrapS != wrapS || m_wrapT != wrapT || m_minF != minF || m_magF != magF;
+	}
 	int gx_top_level() const { return m_appliedMaxLevel; }   // доступная вершина мип-цепочки
+	bool gx_dirty() const { return m_dirtyMask != 0; }       // есть невыгруженные уровни
 	GLuint gx_gl() const { return m_gl; }
 	// --- диагностика (форензик-дамп draw-состояний) ---
 	UINT gx_width() const { return m_levels.empty() ? 0 : m_levels[0]->m_desc.Width; }
@@ -128,13 +139,20 @@ public:
 	DWORD   STDMETHODCALLTYPE GetPriority() override { GX_STUB(0); }
 	void    STDMETHODCALLTYPE PreLoad() override { GX_STUB_VOID(); }
 	D3DRESOURCETYPE STDMETHODCALLTYPE GetType() override { return D3DRTYPE_VERTEXBUFFER; }
-	HRESULT STDMETHODCALLTYPE Lock(UINT offset, UINT, BYTE **data, DWORD) override {
+	HRESULT STDMETHODCALLTYPE Lock(UINT offset, UINT size, BYTE **data, DWORD flags) override {
 		if (!data || offset >= m_data.size()) return D3DERR_INVALIDCALL;
+		// High-water mark: сколько байт реально записано с последнего DISCARD —
+		// gx_upload заливает только этот префикс вместо всей ёмкости (динамические
+		// пулы движка гоняли десятки МБ/кадр орфан-заливками полной ёмкости).
+		UINT end = (size == 0) ? (UINT)m_data.size() : offset + size;
+		if (end > m_data.size()) end = (UINT)m_data.size();
+		if (flags & D3DLOCK_DISCARD) m_hwm = end;
+		else if (end > m_hwm) m_hwm = end;
 		*data = m_data.data() + offset;
 		return D3D_OK;
 	}
 	HRESULT STDMETHODCALLTYPE Unlock() override;
-	void gx_upload();   // m_data → GL-буфер (создаёт при первом вызове)
+	void gx_upload();   // m_data[0..hwm) → GL-буфер (создаёт при первом вызове)
 	HRESULT STDMETHODCALLTYPE GetDesc(D3DVERTEXBUFFER_DESC *desc) override {
 		if (!desc) return D3DERR_INVALIDCALL;
 		desc->Format = D3DFMT_VERTEXDATA; desc->Type = D3DRTYPE_VERTEXBUFFER;
@@ -151,6 +169,7 @@ private:
 	DWORD m_usage; DWORD m_fvf; D3DPOOL m_pool;
 	GLuint m_gl = 0;
 	bool m_dirty = false;
+	UINT m_hwm = 0;   // записанный префикс с последнего DISCARD (см. Lock)
 };
 
 class GXIndexBuffer final : public IDirect3DIndexBuffer8 {
@@ -167,13 +186,17 @@ public:
 	DWORD   STDMETHODCALLTYPE GetPriority() override { GX_STUB(0); }
 	void    STDMETHODCALLTYPE PreLoad() override { GX_STUB_VOID(); }
 	D3DRESOURCETYPE STDMETHODCALLTYPE GetType() override { return D3DRTYPE_INDEXBUFFER; }
-	HRESULT STDMETHODCALLTYPE Lock(UINT offset, UINT, BYTE **data, DWORD) override {
+	HRESULT STDMETHODCALLTYPE Lock(UINT offset, UINT size, BYTE **data, DWORD flags) override {
 		if (!data || offset >= m_data.size()) return D3DERR_INVALIDCALL;
+		UINT end = (size == 0) ? (UINT)m_data.size() : offset + size;
+		if (end > m_data.size()) end = (UINT)m_data.size();
+		if (flags & D3DLOCK_DISCARD) m_hwm = end;
+		else if (end > m_hwm) m_hwm = end;
 		*data = m_data.data() + offset;
 		return D3D_OK;
 	}
 	HRESULT STDMETHODCALLTYPE Unlock() override;
-	void gx_upload();   // m_data → GL-буфер (создаёт при первом вызове)
+	void gx_upload();   // m_data[0..hwm) → GL-буфер (создаёт при первом вызове)
 	HRESULT STDMETHODCALLTYPE GetDesc(D3DINDEXBUFFER_DESC *desc) override {
 		if (!desc) return D3DERR_INVALIDCALL;
 		desc->Format = m_format; desc->Type = D3DRTYPE_INDEXBUFFER;
@@ -190,6 +213,7 @@ private:
 	DWORD m_usage; D3DFORMAT m_format; D3DPOOL m_pool;
 	GLuint m_gl = 0;
 	bool m_dirty = false;
+	UINT m_hwm = 0;   // записанный префикс с последнего DISCARD (см. Lock)
 };
 
 /*****************************************************************************
@@ -264,6 +288,7 @@ public:
 	HRESULT STDMETHODCALLTYPE SetMaterial(const D3DMATERIAL8 *m) override {
 		if (!m) return D3DERR_INVALIDCALL;
 		m_material = *m;
+		++m_lightGen;
 		return D3D_OK;
 	}
 	HRESULT STDMETHODCALLTYPE GetMaterial(D3DMATERIAL8 *m) override {
@@ -273,7 +298,7 @@ public:
 	}
 	HRESULT STDMETHODCALLTYPE SetLight(DWORD idx, const D3DLIGHT8 *l) override {
 		if (!l) return D3DERR_INVALIDCALL;
-		if (idx < 4) m_lights[idx] = *l;
+		if (idx < 4) { m_lights[idx] = *l; ++m_lightGen; }
 		return D3D_OK;
 	}
 	HRESULT STDMETHODCALLTYPE GetLight(DWORD idx, D3DLIGHT8 *l) override {
@@ -283,7 +308,9 @@ public:
 	}
 	HRESULT STDMETHODCALLTYPE LightEnable(DWORD idx, WINBOOL enable) override {
 		if (idx < 4) {
+			const DWORD old = m_lightMask;
 			if (enable) m_lightMask |= (1u << idx); else m_lightMask &= ~(1u << idx);
+			if (m_lightMask != old) ++m_lightGen;
 		}
 		return D3D_OK;
 	}
@@ -389,6 +416,37 @@ private:
 	int m_diagFrames = 0;
 	int m_frameNo = 0;
 	int m_drawNo = 0;
+
+	// --- Кэши горячего пути (десятки тысяч GL-вызовов/кадр без них: ~30-40 на
+	// draw × ~2000 draws). Генерации (gen) растут на Set*, applied-тени хранят
+	// последнее ушедшее в GL значение; расхождение = переслать. Всё сбрасывает
+	// gx_invalidate_gl_caches() после чужеродного GL (fps-оверлей). ---
+	UINT m_lightGen = 1;    // bump: SetLight/LightEnable/SetMaterial/связанные RS
+	UINT m_xformGen = 1;    // bump: SetTransform(WORLD/VIEW/PROJECTION)
+	UINT m_texMatGen[2] = {1, 1};   // bump: SetTransform(TEXTURE0/1)
+	void gx_invalidate_gl_caches();
+	UINT m_appliedXformGen = 0;     // uMVP/uWV (мировая ветка)
+	UINT m_appliedWorldGen = 0;     // uWorld (свет)
+	UINT m_appliedLightGen = 0;
+	UINT m_appliedTexMatGen[2] = {0, 0};
+	int m_appliedWVKind = 0;        // 0=нет, 1=world*view, 2=identity(RHW)
+	int m_appliedTexMatKind[2] = {0, 0};   // 0=нет, 1=матрица, 2=identity
+	int m_appliedRhw = -1, m_appliedLightingOn = -1, m_appliedCv = -1;
+	int m_appliedUvSrc[2] = {-1, -1}, m_appliedUvProj[2] = {-1, -1};
+	int m_appliedTexBound[2] = {-1, -1};
+	int m_appliedScreenW = -1, m_appliedScreenH = -1;
+	float m_appliedFlip = 0.0f;
+	GLuint m_appliedTexId[2] = {(GLuint)-1, (GLuint)-1};
+	GLuint m_appliedProg = 0;
+	// конфигурация вершинных атрибутов (пойнтеры/enable по FVF)
+	GLuint m_attrVbo = (GLuint)-1;
+	const uint8_t *m_attrBase = (const uint8_t *)(size_t)-1;
+	UINT m_attrStride = 0;
+	DWORD m_attrFvf = 0xFFFFFFFFu;
+	int m_attrLit = -1;
+	GLuint m_appliedIbo = (GLuint)-1;
+	DWORD m_rsApplied[256] = {};        // последнее применённое в GL значение стейта
+	bool m_rsAppliedValid[256] = {};    // false → применить заново (см. SetRenderState)
 };
 
 /*****************************************************************************

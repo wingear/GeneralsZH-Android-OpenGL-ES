@@ -77,7 +77,10 @@ HRESULT GXDevice::Clear(DWORD count, const D3DRECT *, DWORD flags,
 	if (flags & D3DCLEAR_ZBUFFER) glDepthMask(GL_TRUE);
 	if (flags & D3DCLEAR_STENCIL) glStencilMask(0xFFFFFFFFu);
 	glClear(mask);
-	if (flags & D3DCLEAR_TARGET)  SetRenderState(D3DRS_COLORWRITEENABLE, m_rs[D3DRS_COLORWRITEENABLE]);
+	if (flags & D3DCLEAR_TARGET) {
+		m_rsAppliedValid[D3DRS_COLORWRITEENABLE] = false;   // маску трогали мимо SetRenderState
+		SetRenderState(D3DRS_COLORWRITEENABLE, m_rs[D3DRS_COLORWRITEENABLE]);
+	}
 	if (flags & D3DCLEAR_ZBUFFER) glDepthMask(m_rs[D3DRS_ZWRITEENABLE] ? GL_TRUE : GL_FALSE);
 	if (flags & D3DCLEAR_STENCIL) glStencilMask(m_rs[D3DRS_STENCILWRITEMASK]);
 	return D3D_OK;
@@ -261,6 +264,24 @@ HRESULT GXDevice::CopyRects(IDirect3DSurface8 *srcS, const RECT *rects, UINT rec
 	if (src->m_desc.Format != dst->m_desc.Format) {
 		GXWARN("CopyRects format mismatch %d != %d", (int)src->m_desc.Format, (int)dst->m_desc.Format);
 		return D3DERR_INVALIDCALL;
+	}
+	// Захват КАДРА в текстуру (система Smudge — тепловое марево выхлопов и
+	// микроволновки — копирует бэкбуфер целиком раз в кадр): GPU-копия текущего
+	// FBO в GL-текстуру приёмника без CPU-раундтрипа. Ориентация совпадает:
+	// uFlipY=-1 кладёт D3D-верх в строку 0 и там, и там.
+	if (src == m_backBuffer && dst->m_owner != nullptr && SDL_GL_GetCurrentContext()) {
+		if (dst->m_owner->gx_ensure_rt() != 0) {   // гарантирует GL-текстуру приёмника
+			// ensure_rt при первом вызове оставляет забинденным FB 0 — вернуть сценовый
+			glBindFramebuffer(GL_FRAMEBUFFER, m_curFbo);
+			const UINT w = (dst->m_desc.Width < (UINT)m_rtWidth) ? dst->m_desc.Width : (UINT)m_rtWidth;
+			const UINT h = (dst->m_desc.Height < (UINT)m_rtHeight) ? dst->m_desc.Height : (UINT)m_rtHeight;
+			glBindTexture(GL_TEXTURE_2D, dst->m_owner->gx_gl());
+			glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, (GLsizei)w, (GLsizei)h);
+			glBindTexture(GL_TEXTURE_2D, 0);
+			g_gxTexBindDirty = true;   // биндили мимо кэша девайса
+			GX_GLCHECK();
+			return D3D_OK;
+		}
 	}
 	// Источник — render target (тени-проекции вертолётов и т.п.): контент живёт
 	// на GPU, CPU-копии нет — читаем FBO. Формат RT всегда A8R8G8B8. RT
