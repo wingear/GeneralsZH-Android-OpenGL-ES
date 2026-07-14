@@ -181,8 +181,18 @@ bool DX8Wrapper::Pillarbox_Setup(int gameW, int gameH)
 		}
 	}
 
-	// No pillarbox needed if backbuffer matches game resolution
-	if (bbW == gameW && bbH == gameH) return false;
+	// No pillarbox needed if backbuffer matches game resolution.
+	// GeneralsX @bugfix: на GLES-бэкенде оффскрин нужен ВСЕГДА, даже при
+	// совпадении разрешений: depth/stencil default-фреймбуфера (EGL) не обязан
+	// переживать mid-frame переключения на RT (Compute_Texture теней) — тайлер
+	// Mali отбрасывает их потайлово, и стенсил-объёмы после возврата считаются
+	// против рваного депта → квадратно-ступенчатые «плиты»/«ниточки» теней.
+	// Содержимое FBO-аттачментов GL-спека гарантирует между биндами.
+	{
+		const char *gxRenderer = getenv("GX_RENDERER");
+		const bool glesBackend = (gxRenderer == nullptr) || (strcmp(gxRenderer, "dxvk") != 0);
+		if (bbW == gameW && bbH == gameH && !glesBackend) return false;
+	}
 
 	// Create offscreen render target at game resolution
 	HRESULT hr = D3DDevice->CreateTexture(gameW, gameH, 1, D3DUSAGE_RENDERTARGET,
