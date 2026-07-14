@@ -96,8 +96,6 @@ void GXDevice::gx_diag_poll()
 		if (--m_diagFrames == 0 && m_diagFile) {
 			fclose(m_diagFile);
 			m_diagFile = nullptr;
-			extern bool g_gxVerifyUploads;
-			g_gxVerifyUploads = false;
 			GXLOG("diag dump complete (frame %d)", m_frameNo);
 		}
 		return;
@@ -117,21 +115,11 @@ void GXDevice::gx_diag_poll()
 		frames = 3;
 	fclose(f);
 	remove(flag);
-	// 94..99: визуализация стенсил-проходов теневых объёмов (97 = DECRSAT,
-	// 98 = INCR, 96/95 = DECRSAT/INCR только-объёмы без куллинга,
-	// 94 = оба прохода: INCR→R, DECRSAT→B; 99 = выкл).
-	if (frames >= 94 && frames <= 99) {
-		m_diagStencilVis = (frames == 99) ? 0 : frames;
-		GXLOG("stencil vis mode = %d", m_diagStencilVis);
-		return;
-	}
 	char dump[1024];
 	snprintf(dump, sizeof(dump), "%s/gx_drawdump.txt", base);
 	m_diagFile = fopen(dump, "w");
 	if (m_diagFile) {
 		m_diagFrames = frames;
-		extern bool g_gxVerifyUploads;
-		g_gxVerifyUploads = true;   // сверка выгрузок буферов, пока идёт дамп
 		GXLOG("diag dump armed: %d frames -> %s", frames, dump);
 	}
 }
@@ -190,18 +178,6 @@ HRESULT GXDevice::GetDepthStencilSurface(IDirect3DSurface8 **out)
 HRESULT GXDevice::SetViewport(const D3DVIEWPORT8 *vp)
 {
 	if (!vp) return D3DERR_INVALIDCALL;
-	// Диаг сдвига 3D-вью: логируем нефуллскриновые вьюпорты на главном таргете
-	// (разово на уникальный прямоугольник, чтобы не заспамить logcat).
-	if ((vp->X != 0 || vp->Y != 0 || vp->Width != (DWORD)m_rtWidth || vp->Height != (DWORD)m_rtHeight) &&
-	    m_rtWidth > 1024) {
-		static DWORD lastX = ~0u, lastY = ~0u, lastW = 0, lastH = 0;
-		if (vp->X != lastX || vp->Y != lastY || vp->Width != lastW || vp->Height != lastH) {
-			lastX = vp->X; lastY = vp->Y; lastW = vp->Width; lastH = vp->Height;
-			GXLOG("viewport %lux%lu+%lu+%lu on rt %dx%d",
-			      (unsigned long)vp->Width, (unsigned long)vp->Height,
-			      (unsigned long)vp->X, (unsigned long)vp->Y, m_rtWidth, m_rtHeight);
-		}
-	}
 	// D3D: Y вниз от верхнего края; GL: от нижнего. НО во FBO мы рендерим с
 	// uFlipY=-1 (D3D-верх ложится в строку 0 текстуры), поэтому прямоугольник
 	// вьюпорта НЕ инвертируем — иначе двойной переворот: 3D-вью боя (2392x864

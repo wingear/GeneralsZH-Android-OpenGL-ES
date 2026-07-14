@@ -1,7 +1,6 @@
 #include "d3d8_gles.h"
 #include <cmath>
 #include <ctime>
-#include <set>
 
 // Статистика кадра (сбрасывает Present) — числовая диагностика «что рисуется».
 int g_gxDrawCalls = 0;
@@ -612,80 +611,7 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 		        m_world._41, m_world._42, m_world._43,
 		        m_material.Diffuse.r, m_material.Diffuse.g, m_material.Diffuse.b, m_material.Diffuse.a,
 		        m_material.Emissive.r, m_material.Emissive.g, m_material.Emissive.b);
-		// Содержимое маленьких текстур — на диск (raw RGBA, уровень 0): читаем
-		// GL-текстуру через временный FBO. Разовая выгрузка на GL-id.
-		for (int st = 0; st < 2; ++st) {
-			GXTexture *t = m_tex[st];
-			if (t == nullptr || t->gx_gl() == 0 || t->gx_width() == 0 ||
-			    t->gx_width() > 256 || t->gx_height() > 256)
-				continue;
-			static std::set<GLuint> s_dumped;
-			if (!s_dumped.insert(t->gx_gl()).second)
-				continue;
-			const char *base = SDL_GetAndroidInternalStoragePath();
-			if (base == nullptr)
-				continue;
-			const UINT w = t->gx_width(), h = t->gx_height();
-			std::vector<uint8_t> rgba((size_t)w * h * 4);
-			GLint prevFbo = 0;
-			glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
-			GLuint fbo = 0;
-			glGenFramebuffers(1, &fbo);
-			glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->gx_gl(), 0);
-			if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
-				glReadPixels(0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
-				char path[1024];
-				snprintf(path, sizeof(path), "%s/gxtex_%u_%ux%u.raw", base, t->gx_gl(), w, h);
-				FILE *tf = fopen(path, "wb");
-				if (tf) { fwrite(rgba.data(), 1, rgba.size(), tf); fclose(tf); }
-			}
-			glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
-			glDeleteFramebuffers(1, &fbo);
-			while (glGetError() != GL_NO_ERROR) {}   // не портим GX_GLCHECK хвостами
-		}
 		++m_drawNo;
-	}
-
-	// Диаг-режим 97/98: подсветить геометрию DECRSAT/INCR-прохода теневых
-	// объёмов (colormask+blend принудительно). Вне подсвечиваемого draw —
-	// восстановить состояние из m_rs (оверрайд предыдущего draw снять).
-	if (m_diagStencilVis != 0) {
-		const DWORD pass = m_rs[D3DRS_STENCILPASS];
-		// 95/96 фильтруют по fvf=XYZ (только объёмы, без теней-декалей) и глушат куллинг;
-		// 94 = ОБА прохода в одном кадре: INCR → красный канал, DECRSAT → синий;
-		// 93 = как 94, но ещё и без depth-теста (изолировать z-расхождение).
-		const bool volOnly = (m_diagStencilVis >= 93 && m_diagStencilVis <= 96);
-		const bool dual = (m_diagStencilVis == 94 || m_diagStencilVis == 93);
-		const DWORD wantOp = (m_diagStencilVis == 98 || m_diagStencilVis == 95)
-		                     ? (DWORD)D3DSTENCILOP_INCR : (DWORD)D3DSTENCILOP_DECRSAT;
-		const bool isVol = m_rs[D3DRS_STENCILENABLE] != 0 &&
-		                   (pass == D3DSTENCILOP_INCR || pass == D3DSTENCILOP_DECRSAT) &&
-		                   (!volOnly || m_fvf == D3DFVF_XYZ);
-		const bool hit = isVol && (dual || pass == wantOp);
-		if (hit) {
-			if (dual) {
-				const bool incr = (pass == D3DSTENCILOP_INCR);
-				glColorMask(incr ? GL_TRUE : GL_FALSE, GL_FALSE, incr ? GL_FALSE : GL_TRUE, GL_TRUE);
-			} else {
-				glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-			}
-			glDisable(GL_BLEND);
-			if (volOnly)
-				glDisable(GL_CULL_FACE);   // отделить куллинг от геометрии
-			if (m_diagStencilVis == 93)
-				glDisable(GL_DEPTH_TEST);
-		} else {
-			if (volOnly && m_rs[D3DRS_CULLMODE] != D3DCULL_NONE)
-				glEnable(GL_CULL_FACE);
-			if (m_diagStencilVis == 93 && m_rs[D3DRS_ZENABLE])
-				glEnable(GL_DEPTH_TEST);
-			// m_rs==0 у нетронутого стейта — семантика D3D-дефолта = все каналы
-			const DWORD cwm = m_rs[D3DRS_COLORWRITEENABLE] ? m_rs[D3DRS_COLORWRITEENABLE] : 0xF;
-			glColorMask((cwm & 1) ? GL_TRUE : GL_FALSE, (cwm & 2) ? GL_TRUE : GL_FALSE,
-			            (cwm & 4) ? GL_TRUE : GL_FALSE, (cwm & 8) ? GL_TRUE : GL_FALSE);
-			m_rs[D3DRS_ALPHABLENDENABLE] ? glEnable(GL_BLEND) : glDisable(GL_BLEND);
-		}
 	}
 	return true;
 }
@@ -757,23 +683,6 @@ HRESULT GXDevice::SetIndices(IDirect3DIndexBuffer8 *ib, UINT baseVertexIndex)
 
 HRESULT GXDevice::SetRenderTarget(IDirect3DSurface8 *rt, IDirect3DSurface8 *)
 {
-	// Диаг: при взведённом дампе снять АЛЬФА-канал покидаемого кадрового FBO
-	// (маска проекционных теней живёт в dst.alpha — форензика «плит»).
-	if (m_diagFile && m_diagFrames > 0 && m_curFbo != 0 && m_rtWidth > 512) {
-		const char *base = SDL_GetAndroidInternalStoragePath();
-		if (base) {
-			std::vector<uint8_t> rgba((size_t)m_rtWidth * m_rtHeight * 4);
-			glReadPixels(0, 0, (GLsizei)m_rtWidth, (GLsizei)m_rtHeight, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
-			char path[1024];
-			snprintf(path, sizeof(path), "%s/gx_fboalpha_%dx%d.raw", base, m_rtWidth, m_rtHeight);
-			FILE *f = fopen(path, "wb");
-			if (f) {
-				for (size_t i = 3; i < rgba.size(); i += 4)
-					fputc(rgba[i], f);
-				fclose(f);
-			}
-		}
-	}
 	// nullptr/бэкбуфер → default framebuffer; поверхность текстуры → её FBO.
 	// Z-поверхность игнорируем: у FBO собственный depth-renderbuffer.
 	GXSurface *s = static_cast<GXSurface *>(rt);
@@ -1035,46 +944,6 @@ HRESULT GXDevice::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex, UINT pr
 
 HRESULT GXDevice::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, UINT, UINT, UINT startIndex, UINT primCount)
 {
-	// Форензика теневых объёмов: логировать ДО early-return (ловим пропажу draw'ов)
-	if (m_diagFile && m_diagFrames > 0 && m_rs[D3DRS_STENCILENABLE] &&
-	    (m_rs[D3DRS_STENCILPASS] == D3DSTENCILOP_INCR || m_rs[D3DRS_STENCILPASS] == D3DSTENCILOP_DECRSAT)) {
-		float v0[3] = {0}, v1[3] = {0}, vh[3] = {0};
-		if (m_vb) {
-			const size_t o0 = (size_t)m_ibBase * 12;
-			const UINT nv = primCount * 3;   // грубая верхняя граница
-			const size_t oh = o0 + (size_t)(nv / 2) * 12;
-			if (o0 + 24 <= m_vb->m_data.size()) {
-				memcpy(v0, m_vb->m_data.data() + o0, 12);
-				memcpy(v1, m_vb->m_data.data() + o0 + 12, 12);
-			}
-			if (oh + 12 <= m_vb->m_data.size())
-				memcpy(vh, m_vb->m_data.data() + oh, 12);
-		}
-		// Фактическое GL-состояние на момент draw (ловим рассинхрон m_rs↔GL)
-		GLboolean glDm = GL_FALSE;
-		GLint glDf = 0, glSp = 0, glSf = 0, glSzf = 0, glSref = 0, glSmask = 0, glSwm = 0;
-		GLboolean glCull = glIsEnabled(GL_CULL_FACE);
-		GLboolean glDt = glIsEnabled(GL_DEPTH_TEST);
-		GLboolean glSt = glIsEnabled(GL_STENCIL_TEST);
-		glGetBooleanv(GL_DEPTH_WRITEMASK, &glDm);
-		glGetIntegerv(GL_DEPTH_FUNC, &glDf);
-		glGetIntegerv(GL_STENCIL_PASS_DEPTH_PASS, &glSp);
-		glGetIntegerv(GL_STENCIL_FAIL, &glSf);
-		glGetIntegerv(GL_STENCIL_PASS_DEPTH_FAIL, &glSzf);
-		glGetIntegerv(GL_STENCIL_REF, &glSref);
-		glGetIntegerv(GL_STENCIL_VALUE_MASK, &glSmask);
-		glGetIntegerv(GL_STENCIL_WRITEMASK, &glSwm);
-		fprintf(m_diagFile, "VOLGEO f=%d op=%lu fvf=%05lX base=%u si=%u pc=%u vb=%p ib=%p vbsz=%zu "
-		        "w=%.1f,%.1f,%.1f r0=%.2f,%.2f,%.2f v0=%.1f,%.1f,%.1f v1=%.1f,%.1f,%.1f vh=%.1f,%.1f,%.1f "
-		        "GL[dm=%d df=%04X dt=%d cull=%d st=%d sp=%04X sf=%04X szf=%04X sref=%X smask=%X swm=%X]\n",
-		        m_frameNo, (unsigned long)m_rs[D3DRS_STENCILPASS], (unsigned long)m_fvf,
-		        m_ibBase, startIndex, primCount, (void *)m_vb, (void *)m_ib,
-		        m_vb ? m_vb->m_data.size() : 0,
-		        m_world._41, m_world._42, m_world._43, m_world._11, m_world._12, m_world._13,
-		        v0[0], v0[1], v0[2], v1[0], v1[1], v1[2], vh[0], vh[1], vh[2],
-		        (int)glDm, glDf, (int)glDt, (int)glCull, (int)glSt,
-		        glSp, glSf, glSzf, glSref, glSmask, glSwm);
-	}
 	if (!m_vb || !m_ib || !primCount) return D3D_OK;
 	m_vb->gx_upload();
 	m_ib->gx_upload();

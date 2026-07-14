@@ -207,12 +207,10 @@ void GXTexture::gx_upload_level(UINT level)
  * Буферы: выгрузка всей системной копии на Unlock/bind. Орфанинг/диапазоны — G4 (перф).
  */
 
-bool g_gxVerifyUploads = false;   // диаг: сверка GL-содержимого буферов с CPU-копией
-
-// Диапазонная выгрузка: первый раз — весь буфер; дальше — только слитый
-// диапазон Lock-ов (glBufferSubData). DISCARD-lock орфанит GL-сторидж
-// (движок обещает не полагаться на старое содержимое), NOOVERWRITE-аппенды
-// пишутся поверх без орфанинга — их диапазоны не читаются старыми draw'ами.
+// Полный орфан-аплоад (glBufferData всей CPU-копии) — единственный путь,
+// стабильный на Mali: glBufferSubData в читаемый GPU буфер стопорит
+// драйвер, UNSYNCHRONIZED-маппинг рвёт геометрию в полёте (мерцающие
+// тени зданий). Орфанинг переносит синхронизацию на драйвер.
 void GXVertexBuffer::gx_upload()
 {
 	if (!SDL_GL_GetCurrentContext())
@@ -225,22 +223,7 @@ void GXVertexBuffer::gx_upload()
 	GLint prev = 0;
 	glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev);
 	glBindBuffer(GL_ARRAY_BUFFER, m_gl);
-	// Полный орфан-аплоад (glBufferData всей CPU-копии) — единственный путь,
-	// стабильный на Mali: glBufferSubData в читаемый GPU буфер стопорит
-	// драйвер (141мс/кадр), UNSYNCHRONIZED-маппинг рвёт геометрию в полёте
-	// (мерцающие тени зданий). Орфанинг переносит синхронизацию на драйвер.
 	glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)m_data.size(), m_data.data(), usage);
-	m_everUploaded = true;
-	if (g_gxVerifyUploads && m_dirtyLen != 0) {
-		const void *p = glMapBufferRange(GL_ARRAY_BUFFER, (GLintptr)m_dirtyOfs, (GLsizeiptr)m_dirtyLen, GL_MAP_READ_BIT);
-		if (p) {
-			if (memcmp(p, m_data.data() + m_dirtyOfs, m_dirtyLen) != 0)
-				GXWARN("VB %p UPLOAD MISMATCH ofs=%u len=%u", (void *)this, m_dirtyOfs, m_dirtyLen);
-			glUnmapBuffer(GL_ARRAY_BUFFER);
-		}
-	}
-	m_wantOrphan = false;
-	m_dirtyOfs = m_dirtyLen = 0;
 	glBindBuffer(GL_ARRAY_BUFFER, (GLuint)prev);
 	m_dirty = false;
 	GX_GLCHECK();
@@ -266,9 +249,6 @@ void GXIndexBuffer::gx_upload()
 	glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &prev);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_gl);
 	glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)m_data.size(), m_data.data(), usage);
-	m_everUploaded = true;
-	m_wantOrphan = false;
-	m_dirtyOfs = m_dirtyLen = 0;
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, (GLuint)prev);
 	m_dirty = false;
 	GX_GLCHECK();
