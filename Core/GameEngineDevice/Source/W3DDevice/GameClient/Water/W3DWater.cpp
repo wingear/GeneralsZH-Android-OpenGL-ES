@@ -1583,7 +1583,7 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 		case WATER_TYPE_0_TRANSLUCENT:
 		case WATER_TYPE_3_GRIDMESH:
 			//Draw the water surface as a bunch of alpha blended tiles covering areas where water is visible
-			renderWater();
+			renderWater(&rinfo.Camera);
 			if (!m_drawingRiver || m_disableRiver) {
 				renderWaterMesh();	//Draw water surface as 3D deforming mesh if it's enabled on this map.
 			}
@@ -1743,7 +1743,7 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 
 				ShaderClass::Invalidate();	//reset shading system so it forces full state set.
 
-				renderWater();
+				renderWater(&rinfo.Camera);
 			}
 			break;
 
@@ -2030,15 +2030,45 @@ Matrix4x4 matProj, matView, matWW3D;
 #define FEATHER_LAYER_COUNT (5.0f)
 #define FEATHER_THICKNESS   (4.0f)
 
+// Запас AABB при куллинге воды: волновой Z-воббл тесселляции, feather-слои
+// (до +FEATHER_THICKNESS) и целочисленность точек триггера.
+#define WATER_CULL_SLACK (16.0f)
+
 //-------------------------------------------------------------------------------------------------
-/** Renders (draws) the water surface.*/
+/** Renders (draws) the water surface.
+	Раньше рисовались ВСЕ водные полигоны карты каждый кадр (объект воды
+	force-visible, сцена его не отсекает): каждый под-квад — полная CPU-
+	тесселляция до 50x50 с sin/cos на вершину и 1-2 draw, feather множит на N.
+	Теперь участки целиком вне фрустума камеры пропускаются. */
 //-------------------------------------------------------------------------------------------------
-void WaterRenderObjClass::renderWater()
+void WaterRenderObjClass::renderWater(CameraClass *pCamera)
 {
 	for (PolygonTrigger *pTrig=PolygonTrigger::getFirstPolygonTrigger(); pTrig; pTrig = pTrig->getNext()) {
 		if (pTrig->isWaterArea()) {
 			if (pTrig->getNumPoints()>2) {
 				if (pTrig->isRiver()) {
+					if (pCamera != nullptr) {
+						const ICoord3D *rp = pTrig->getPoint(0);
+						Vector3 mn((Real)rp->x, (Real)rp->y, (Real)rp->z);
+						Vector3 mx = mn;
+						for (Int n=1; n<pTrig->getNumPoints(); n++) {
+							rp = pTrig->getPoint(n);
+							if ((Real)rp->x < mn.X) mn.X = (Real)rp->x;
+							if ((Real)rp->x > mx.X) mx.X = (Real)rp->x;
+							if ((Real)rp->y < mn.Y) mn.Y = (Real)rp->y;
+							if ((Real)rp->y > mx.Y) mx.Y = (Real)rp->y;
+							if ((Real)rp->z < mn.Z) mn.Z = (Real)rp->z;
+							if ((Real)rp->z > mx.Z) mx.Z = (Real)rp->z;
+						}
+						AABoxClass rbox;
+						rbox.Init_Min_Max(
+							Vector3(mn.X-WATER_CULL_SLACK, mn.Y-WATER_CULL_SLACK, mn.Z-WATER_CULL_SLACK),
+							Vector3(mx.X+WATER_CULL_SLACK, mx.Y+WATER_CULL_SLACK, mx.Z+WATER_CULL_SLACK));
+						if (pCamera->Cull_Box(rbox)) {
+							m_drawingRiver = true;	// защёлку «на карте есть река» ставит drawRiverWater
+							continue;
+						}
+					}
 					drawRiverWater(pTrig);
 					continue;
 				}
@@ -2056,6 +2086,15 @@ void WaterRenderObjClass::renderWater()
 					points[1].Set(pt1.x, pt1.y, pt1.z);
 					points[2].Set(pt2.x, pt2.y, pt2.z);
 					points[3].Set(pt3.x, pt3.y, pt3.z);
+
+					if (pCamera != nullptr) {
+						AABoxClass qbox(points, 4);
+						qbox.Extent.X += WATER_CULL_SLACK;
+						qbox.Extent.Y += WATER_CULL_SLACK;
+						qbox.Extent.Z += WATER_CULL_SLACK + FEATHER_THICKNESS;
+						if (pCamera->Cull_Box(qbox))
+							continue;
+					}
 
 					if ( TheGlobalData->m_featherWater )
 					{

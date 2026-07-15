@@ -87,6 +87,7 @@ HRESULT GXDevice::Clear(DWORD count, const D3DRECT *, DWORD flags,
 }
 
 extern int g_gxDrawCalls, g_gxTexturedDraws;   // статистика кадра (pipeline.cpp)
+extern long g_gxTris;
 
 // Форензик-дамп: файл-флаг gx_diag.txt (содержимое = число кадров) включает
 // подробный лог каждого draw в gx_drawdump.txt. Снимается на живой игре в
@@ -133,9 +134,27 @@ HRESULT GXDevice::Present(const RECT *, const RECT *, HWND, const RGNDATA *)
 	static double lastT = 0.0;
 	static float ft[300];
 	static int ftN = 0;
+	// Телеметрия тяжёлых сцен: время внутри SwapWindow ≈ ожидание GPU/vsync
+	// (CPU-часть кадра = ft - swap); объёмы выгрузок и тризы — за окно.
+	static float sw[300];
+	static int swN = 0;
+	static double upBytesWin = 0.0, upCountWin = 0.0, texBytesWin = 0.0, trisWin = 0.0;
 
 	gx_draw_fps_overlay();
+	struct timespec s0, s1;
+	clock_gettime(CLOCK_MONOTONIC, &s0);
 	SDL_GL_SwapWindow(m_win);
+	clock_gettime(CLOCK_MONOTONIC, &s1);
+	if (swN < 300)
+		sw[swN++] = (float)((s1.tv_sec - s0.tv_sec) * 1000.0 + (s1.tv_nsec - s0.tv_nsec) * 1e-6);
+	upBytesWin += (double)g_gxUploadBytes;
+	upCountWin += (double)g_gxUploadCount;
+	texBytesWin += (double)g_gxTexUploadBytes;
+	trisWin += (double)g_gxTris;
+	g_gxUploadBytes = 0;
+	g_gxUploadCount = 0;
+	g_gxTexUploadBytes = 0;
+	g_gxTris = 0;
 	gx_diag_poll();
 
 	struct timespec ts;
@@ -146,15 +165,26 @@ HRESULT GXDevice::Present(const RECT *, const RECT *, HWND, const RGNDATA *)
 	lastT = now;
 
 	if (++frames == 1 || frames % 300 == 0) {
-		float p50 = 0.0f, p95 = 0.0f;
+		float p50 = 0.0f, p95 = 0.0f, sw50 = 0.0f, sw95 = 0.0f;
 		if (ftN > 10) {
 			std::sort(ft, ft + ftN);
 			p50 = ft[ftN / 2];
 			p95 = ft[(int)(ftN * 0.95f)];
 		}
-		GXLOG("Present frame=%d draws=%d textured=%d ft p50=%.1fms p95=%.1fms",
-		      frames, g_gxDrawCalls, g_gxTexturedDraws, p50, p95);
+		if (swN > 10) {
+			std::sort(sw, sw + swN);
+			sw50 = sw[swN / 2];
+			sw95 = sw[(int)(swN * 0.95f)];
+		}
+		const double inv = (frames == 1) ? 1.0 : 1.0 / 300.0;
+		GXLOG("Present frame=%d draws=%d textured=%d ft p50=%.1fms p95=%.1fms "
+		      "swap p50=%.1f p95=%.1f up=%.0fKB/f n=%.0f/f tex=%.0fKB/f tris=%.1fk/f",
+		      frames, g_gxDrawCalls, g_gxTexturedDraws, p50, p95,
+		      sw50, sw95, upBytesWin * inv / 1024.0, upCountWin * inv,
+		      texBytesWin * inv / 1024.0, trisWin * inv / 1000.0);
 		ftN = 0;
+		swN = 0;
+		upBytesWin = upCountWin = texBytesWin = trisWin = 0.0;
 	}
 	g_gxDrawCalls = 0;
 	g_gxTexturedDraws = 0;

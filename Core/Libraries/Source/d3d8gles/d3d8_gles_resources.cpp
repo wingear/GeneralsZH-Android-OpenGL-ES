@@ -196,6 +196,7 @@ void GXTexture::gx_upload_level(UINT level)
 	}
 	glTexImage2D(GL_TEXTURE_2D, (GLint)level, GL_RGBA, (GLsizei)d.Width, (GLsizei)d.Height,
 	             0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+	g_gxTexUploadBytes += rgba.size();
 	g_gxTexBindDirty = true;
 	m_dirtyMask &= ~(1u << level);
 	if (level < 32)
@@ -218,6 +219,11 @@ void GXTexture::gx_upload_level(UINT level)
 bool g_gxBufBindDirty = false;
 bool g_gxTexBindDirty = false;
 
+// Перф-телеметрия кадра (обнуляет Present)
+size_t g_gxUploadBytes = 0;
+int    g_gxUploadCount = 0;
+size_t g_gxTexUploadBytes = 0;
+
 // Полный орфан-аплоад (glBufferData) — единственный путь, стабильный на Mali:
 // glBufferSubData в читаемый GPU буфер стопорит драйвер, UNSYNCHRONIZED-маппинг
 // рвёт геометрию в полёте (мерцающие тени зданий). Орфанинг переносит
@@ -235,13 +241,75 @@ void GXVertexBuffer::gx_upload()
 	const GLsizeiptr len = (GLsizeiptr)(m_hwm ? m_hwm : m_data.size());
 	glBindBuffer(GL_ARRAY_BUFFER, m_gl);
 	glBufferData(GL_ARRAY_BUFFER, len, m_data.data(), usage);
+	g_gxUploadBytes += (size_t)len;
+	++g_gxUploadCount;
 	g_gxBufBindDirty = true;
 	m_dirty = false;
 	GX_GLCHECK();
 }
 
+// Динамические буферы: настоящая D3D-семантика через glMapBufferRange.
+// DISCARD = орфан всей ёмкости, NOOVERWRITE = UNSYNCHRONIZED-мапа диапазона —
+// движок (DynamicVBAccess) сам гарантирует, что не трогает читаемое GPU.
+// Это убирает O(N²)-перезаливку растущего префикса: сотни аппендов за кадр ×
+// повторный орфан всего записанного давали 23-83МБ glBufferData на шеллмапе.
+// Статические буферы остаются на полном орфане: их слоты правятся точечно при
+// живых соседях — мапы там рвали тени зданий, glBufferSubData стопорит Mali.
+// Redraw-схема теней (DECRSAT) совместима: данные INCR-прохода лежат в GL-
+// хранилище, аппенды пишут непересекающиеся диапазоны выше.
+HRESULT GXVertexBuffer::Lock(UINT offset, UINT size, BYTE **data, DWORD flags)
+{
+	if (!data || offset >= m_data.size())
+		return D3DERR_INVALIDCALL;
+	UINT end = (size == 0) ? (UINT)m_data.size() : offset + size;
+	if (end > m_data.size())
+		end = (UINT)m_data.size();
+	if ((m_usage & D3DUSAGE_DYNAMIC) && !(flags & D3DLOCK_READONLY) && SDL_GL_GetCurrentContext()) {
+		if (!m_gl)
+			glGenBuffers(1, &m_gl);
+		glBindBuffer(GL_ARRAY_BUFFER, m_gl);
+		g_gxBufBindDirty = true;
+		if (!m_glStorage) {
+			// первый переход на мапаемый путь: сохранить CPU-префикс, если был
+			glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)m_data.size(),
+			             m_hwm ? m_data.data() : nullptr, GL_STREAM_DRAW);
+			m_glStorage = true;
+			m_dirty = false;
+		} else if (flags & D3DLOCK_DISCARD) {
+			glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)m_data.size(), nullptr, GL_STREAM_DRAW);
+		}
+		// без DISCARD/NOOVERWRITE — обычный синхронный лок (драйвер ждёт GPU)
+		const GLbitfield acc = GL_MAP_WRITE_BIT |
+			((flags & (D3DLOCK_DISCARD | D3DLOCK_NOOVERWRITE)) ? GL_MAP_UNSYNCHRONIZED_BIT : 0);
+		m_mapped = glMapBufferRange(GL_ARRAY_BUFFER, (GLintptr)offset, (GLsizeiptr)(end - offset), acc);
+		if (m_mapped) {
+			g_gxUploadBytes += end - offset;
+			++g_gxUploadCount;
+			*data = (BYTE *)m_mapped;
+			return D3D_OK;
+		}
+		GXWARN("VB map failed (ofs=%u len=%u fl=%lX) — CPU-путь", offset, end - offset, (unsigned long)flags);
+	}
+	if (m_glStorage) {
+		// CPU-зеркало не видело мапаемых записей — выгрузка префикса затрёт их
+		static bool warned = false;
+		if (!warned) { GXWARN("VB: CPU-lock на мапаемом буфере (fl=%lX)", (unsigned long)flags); warned = true; }
+	}
+	if (flags & D3DLOCK_DISCARD) m_hwm = end;
+	else if (end > m_hwm) m_hwm = end;
+	*data = m_data.data() + offset;
+	return D3D_OK;
+}
+
 HRESULT GXVertexBuffer::Unlock()
 {
+	if (m_mapped) {
+		glBindBuffer(GL_ARRAY_BUFFER, m_gl);
+		glUnmapBuffer(GL_ARRAY_BUFFER);
+		m_mapped = nullptr;
+		g_gxBufBindDirty = true;
+		return D3D_OK;
+	}
 	m_dirty = true;
 	gx_upload();
 	return D3D_OK;
@@ -259,13 +327,64 @@ void GXIndexBuffer::gx_upload()
 	const GLsizeiptr len = (GLsizeiptr)(m_hwm ? m_hwm : m_data.size());
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_gl);
 	glBufferData(GL_ELEMENT_ARRAY_BUFFER, len, m_data.data(), usage);
+	g_gxUploadBytes += (size_t)len;
+	++g_gxUploadCount;
 	g_gxBufBindDirty = true;
 	m_dirty = false;
 	GX_GLCHECK();
 }
 
+// Зеркало GXVertexBuffer::Lock — см. комментарий там.
+HRESULT GXIndexBuffer::Lock(UINT offset, UINT size, BYTE **data, DWORD flags)
+{
+	if (!data || offset >= m_data.size())
+		return D3DERR_INVALIDCALL;
+	UINT end = (size == 0) ? (UINT)m_data.size() : offset + size;
+	if (end > m_data.size())
+		end = (UINT)m_data.size();
+	if ((m_usage & D3DUSAGE_DYNAMIC) && !(flags & D3DLOCK_READONLY) && SDL_GL_GetCurrentContext()) {
+		if (!m_gl)
+			glGenBuffers(1, &m_gl);
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_gl);
+		g_gxBufBindDirty = true;
+		if (!m_glStorage) {
+			glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)m_data.size(),
+			             m_hwm ? m_data.data() : nullptr, GL_STREAM_DRAW);
+			m_glStorage = true;
+			m_dirty = false;
+		} else if (flags & D3DLOCK_DISCARD) {
+			glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)m_data.size(), nullptr, GL_STREAM_DRAW);
+		}
+		const GLbitfield acc = GL_MAP_WRITE_BIT |
+			((flags & (D3DLOCK_DISCARD | D3DLOCK_NOOVERWRITE)) ? GL_MAP_UNSYNCHRONIZED_BIT : 0);
+		m_mapped = glMapBufferRange(GL_ELEMENT_ARRAY_BUFFER, (GLintptr)offset, (GLsizeiptr)(end - offset), acc);
+		if (m_mapped) {
+			g_gxUploadBytes += end - offset;
+			++g_gxUploadCount;
+			*data = (BYTE *)m_mapped;
+			return D3D_OK;
+		}
+		GXWARN("IB map failed (ofs=%u len=%u fl=%lX) — CPU-путь", offset, end - offset, (unsigned long)flags);
+	}
+	if (m_glStorage) {
+		static bool warned = false;
+		if (!warned) { GXWARN("IB: CPU-lock на мапаемом буфере (fl=%lX)", (unsigned long)flags); warned = true; }
+	}
+	if (flags & D3DLOCK_DISCARD) m_hwm = end;
+	else if (end > m_hwm) m_hwm = end;
+	*data = m_data.data() + offset;
+	return D3D_OK;
+}
+
 HRESULT GXIndexBuffer::Unlock()
 {
+	if (m_mapped) {
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_gl);
+		glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER);
+		m_mapped = nullptr;
+		g_gxBufBindDirty = true;
+		return D3D_OK;
+	}
 	m_dirty = true;
 	gx_upload();
 	return D3D_OK;

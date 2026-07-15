@@ -20,6 +20,12 @@ class GXTexture;
 extern bool g_gxBufBindDirty;
 extern bool g_gxTexBindDirty;
 
+// Перф-телеметрия кадра (обнуляет Present): куда уходит время тяжёлых сцен.
+extern size_t g_gxUploadBytes;     // байты glBufferData буферов за кадр (вкл. scratch UP)
+extern int    g_gxUploadCount;     // число glBufferData за кадр
+extern size_t g_gxTexUploadBytes;  // байты glTexImage2D за кадр
+extern long   g_gxTris;            // примитивы за кадр
+
 // Общая реализация IUnknown: интрузивный счётчик, delete при 0.
 // QueryInterface без разбора IID — движок запрашивает только сам интерфейс.
 #define GX_IUNKNOWN_IMPL \
@@ -139,18 +145,10 @@ public:
 	DWORD   STDMETHODCALLTYPE GetPriority() override { GX_STUB(0); }
 	void    STDMETHODCALLTYPE PreLoad() override { GX_STUB_VOID(); }
 	D3DRESOURCETYPE STDMETHODCALLTYPE GetType() override { return D3DRTYPE_VERTEXBUFFER; }
-	HRESULT STDMETHODCALLTYPE Lock(UINT offset, UINT size, BYTE **data, DWORD flags) override {
-		if (!data || offset >= m_data.size()) return D3DERR_INVALIDCALL;
-		// High-water mark: сколько байт реально записано с последнего DISCARD —
-		// gx_upload заливает только этот префикс вместо всей ёмкости (динамические
-		// пулы движка гоняли десятки МБ/кадр орфан-заливками полной ёмкости).
-		UINT end = (size == 0) ? (UINT)m_data.size() : offset + size;
-		if (end > m_data.size()) end = (UINT)m_data.size();
-		if (flags & D3DLOCK_DISCARD) m_hwm = end;
-		else if (end > m_hwm) m_hwm = end;
-		*data = m_data.data() + offset;
-		return D3D_OK;
-	}
+	// Динамические буферы (реализация в resources.cpp): честная D3D-семантика
+	// через glMapBufferRange — DISCARD=орфан ёмкости, NOOVERWRITE=UNSYNCHRONIZED-
+	// мапа диапазона. Прочие — CPU-зеркало + орфан-выгрузка префикса (HWM).
+	HRESULT STDMETHODCALLTYPE Lock(UINT offset, UINT size, BYTE **data, DWORD flags) override;
 	HRESULT STDMETHODCALLTYPE Unlock() override;
 	void gx_upload();   // m_data[0..hwm) → GL-буфер (создаёт при первом вызове)
 	HRESULT STDMETHODCALLTYPE GetDesc(D3DVERTEXBUFFER_DESC *desc) override {
@@ -169,6 +167,8 @@ private:
 	DWORD m_usage; DWORD m_fvf; D3DPOOL m_pool;
 	GLuint m_gl = 0;
 	bool m_dirty = false;
+	bool m_glStorage = false;   // ёмкость выделена в GL (мапаемый динамический путь)
+	void *m_mapped = nullptr;
 	UINT m_hwm = 0;   // записанный префикс с последнего DISCARD (см. Lock)
 };
 
@@ -186,15 +186,8 @@ public:
 	DWORD   STDMETHODCALLTYPE GetPriority() override { GX_STUB(0); }
 	void    STDMETHODCALLTYPE PreLoad() override { GX_STUB_VOID(); }
 	D3DRESOURCETYPE STDMETHODCALLTYPE GetType() override { return D3DRTYPE_INDEXBUFFER; }
-	HRESULT STDMETHODCALLTYPE Lock(UINT offset, UINT size, BYTE **data, DWORD flags) override {
-		if (!data || offset >= m_data.size()) return D3DERR_INVALIDCALL;
-		UINT end = (size == 0) ? (UINT)m_data.size() : offset + size;
-		if (end > m_data.size()) end = (UINT)m_data.size();
-		if (flags & D3DLOCK_DISCARD) m_hwm = end;
-		else if (end > m_hwm) m_hwm = end;
-		*data = m_data.data() + offset;
-		return D3D_OK;
-	}
+	// См. комментарий у GXVertexBuffer::Lock (реализация в resources.cpp).
+	HRESULT STDMETHODCALLTYPE Lock(UINT offset, UINT size, BYTE **data, DWORD flags) override;
 	HRESULT STDMETHODCALLTYPE Unlock() override;
 	void gx_upload();   // m_data[0..hwm) → GL-буфер (создаёт при первом вызове)
 	HRESULT STDMETHODCALLTYPE GetDesc(D3DINDEXBUFFER_DESC *desc) override {
@@ -213,6 +206,8 @@ private:
 	DWORD m_usage; D3DFORMAT m_format; D3DPOOL m_pool;
 	GLuint m_gl = 0;
 	bool m_dirty = false;
+	bool m_glStorage = false;   // ёмкость выделена в GL (мапаемый динамический путь)
+	void *m_mapped = nullptr;
 	UINT m_hwm = 0;   // записанный префикс с последнего DISCARD (см. Lock)
 };
 

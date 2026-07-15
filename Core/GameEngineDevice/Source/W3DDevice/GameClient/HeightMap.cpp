@@ -2050,6 +2050,8 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 		for (j=0; j<m_numVBTilesY; j++)
 			for (i=0; i<m_numVBTilesX; i++)
 			{
+				if (isTileOutsideFrustum(i, j, &rinfo.Camera))
+					continue;
 				DX8Wrapper::Set_Vertex_Buffer(getVertexBufferTile(i, j));
 #ifdef PRE_TRANSFORM_VERTEX
 				if (m_xformedVertexBuffer && pass==0) {
@@ -2168,6 +2170,41 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 
 
 
+//=============================================================================
+// HeightMapRenderObjClass::isTileOutsideFrustum
+//=============================================================================
+/** Пофрустумный куллинг VB-тайла террейна: консервативный мировой AABB тайла
+против фрустума камеры. Террейн force-visible и рисовал ВСЕ тайлы скролл-окна
+(на низкой камере — 257x257 клеток), включая блоки позади и сбоку камеры,
+на каждом проходе шейдера. Тайлы, пересекающие шов тороидального окна (их
+клетки неконтигуозны в мире), не отсекаются — рисуются как раньше. */
+//=============================================================================
+Bool HeightMapRenderObjClass::isTileOutsideFrustum(Int i, Int j, CameraClass *pCamera)
+{
+	if (pCamera == nullptr || m_map == nullptr)
+		return false;
+	const Int gx0 = i * VERTEX_BUFFER_TILE_LENGTH;
+	const Int gy0 = j * VERTEX_BUFFER_TILE_LENGTH;
+	const Int gx1 = gx0 + VERTEX_BUFFER_TILE_LENGTH - 1;
+	const Int gy1 = gy0 + VERTEX_BUFFER_TILE_LENGTH - 1;
+	const Int wx0 = getXWithOrigin(gx0);
+	const Int wx1 = getXWithOrigin(gx1);
+	const Int wy0 = getYWithOrigin(gy0);
+	const Int wy1 = getYWithOrigin(gy1);
+	if (wx0 > wx1 || wy0 > wy1)
+		return false;	// шов окна внутри тайла
+	// вершины клетки: x = (mapX + drawOrg - border) * MAP_XY_FACTOR (см. updateVB),
+	// дальний край последней клетки = +1; высоты — байты => z в [0, 255*scale]
+	const Real offX = (Real)(m_map->getDrawOrgX() - m_map->getBorderSizeInline());
+	const Real offY = (Real)(m_map->getDrawOrgY() - m_map->getBorderSizeInline());
+	AABoxClass box;
+	box.Init_Min_Max(
+		Vector3(((Real)wx0 + offX) * MAP_XY_FACTOR, ((Real)wy0 + offY) * MAP_XY_FACTOR, 0.0f),
+		Vector3(((Real)wx1 + 1.0f + offX) * MAP_XY_FACTOR, ((Real)wy1 + 1.0f + offY) * MAP_XY_FACTOR,
+		        255.0f * MAP_HEIGHT_SCALE));
+	return pCamera->Cull_Box(box);
+}
+
 ///Performs additional terrain rendering pass, blending in the black shroud texture.
 void HeightMapRenderObjClass::renderTerrainPass(CameraClass *pCamera)
 {
@@ -2180,6 +2217,8 @@ void HeightMapRenderObjClass::renderTerrainPass(CameraClass *pCamera)
 	for (Int j=0; j<m_numVBTilesY; j++)
 		for (Int i=0; i<m_numVBTilesX; i++)
 		{
+			if (isTileOutsideFrustum(i, j, pCamera))
+				continue;
 			DX8Wrapper::Set_Vertex_Buffer(getVertexBufferTile(i, j));
 #ifdef PRE_TRANSFORM_VERTEX
 			if (m_xformedVertexBuffer && pass==0) {

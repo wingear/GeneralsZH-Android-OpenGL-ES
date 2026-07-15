@@ -95,7 +95,7 @@ public:
   	virtual void	Set_Sort_Level(int level) override { m_sortLevel = level;}
 
 	///allocate W3D resources needed to render water
-	void renderWater();				///<draw the water surface (flat)
+	void renderWater(CameraClass *pCamera = nullptr);	///<draw the water surface (flat); pCamera — фрустум-куллинг участков (nullptr = без куллинга, WorldBuilder)
 	Int init(Real waterLevel, Real dx, Real dy, SceneClass *parentScene, WaterType type);
 	void reset();  ///< reset any resources we need to
 	void load();	///< load/setup any map dependent features

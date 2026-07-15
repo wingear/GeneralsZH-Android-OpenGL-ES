@@ -5,6 +5,7 @@
 // Статистика кадра (сбрасывает Present) — числовая диагностика «что рисуется».
 int g_gxDrawCalls = 0;
 int g_gxTexturedDraws = 0;
+long g_gxTris = 0;
 
 // Кэш юниформов комбайнера: оверлей пишет юниформы напрямую и инвалидирует его.
 namespace {
@@ -1078,6 +1079,7 @@ HRESULT GXDevice::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex, UINT pr
 {
 	if (!m_vb || !primCount) return D3D_OK;
 	m_vb->gx_upload();   // no-op если уже в GL
+	g_gxTris += (long)primCount;
 	GLsizei count = 0;
 	const GLenum mode = gx_prim_mode(type, primCount, count);
 	if (!gx_apply_state(nullptr, m_vbStride, m_vb->gx_gl()))
@@ -1092,6 +1094,7 @@ HRESULT GXDevice::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, UINT, UINT, UINT s
 	if (!m_vb || !m_ib || !primCount) return D3D_OK;
 	m_vb->gx_upload();
 	m_ib->gx_upload();
+	g_gxTris += (long)primCount;
 	GLsizei count = 0;
 	const GLenum mode = gx_prim_mode(type, primCount, count);
 	// BaseVertexIndex через смещение атрибутов (ES 3.0 без glDrawElementsBaseVertex)
@@ -1111,10 +1114,13 @@ HRESULT GXDevice::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, UINT, UINT, UINT s
 HRESULT GXDevice::DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT primCount, const void *data, UINT stride)
 {
 	if (!data || !primCount || !gx_ensure_program()) return D3D_OK;
+	g_gxTris += (long)primCount;
 	GLsizei count = 0;
 	const GLenum mode = gx_prim_mode(type, primCount, count);
 	glBindBuffer(GL_ARRAY_BUFFER, m_scratchVBO);
 	glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)count * stride), data, GL_STREAM_DRAW);
+	g_gxUploadBytes += (size_t)count * stride;
+	++g_gxUploadCount;
 	if (!gx_apply_state(nullptr, stride, m_scratchVBO))
 		return D3D_OK;
 	glDrawArrays(mode, 0, count);
@@ -1126,6 +1132,7 @@ HRESULT GXDevice::DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE type, UINT, UINT numVe
                                          const void *indexData, D3DFORMAT indexFormat, const void *data, UINT stride)
 {
 	if (!data || !indexData || !primCount || !gx_ensure_program()) return D3D_OK;
+	g_gxTris += (long)primCount;
 	GLsizei count = 0;
 	const GLenum mode = gx_prim_mode(type, primCount, count);
 	const bool idx32 = (indexFormat == D3DFMT_INDEX32);
@@ -1133,6 +1140,8 @@ HRESULT GXDevice::DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE type, UINT, UINT numVe
 	glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)numVertices * stride), data, GL_STREAM_DRAW);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_scratchIBO);
 	glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)count * (idx32 ? 4 : 2)), indexData, GL_STREAM_DRAW);
+	g_gxUploadBytes += (size_t)numVertices * stride + (size_t)count * (idx32 ? 4 : 2);
+	g_gxUploadCount += 2;
 	m_appliedIbo = m_scratchIBO;   // биндили напрямую — кэш индексного биндинга в курсе
 	if (!gx_apply_state(nullptr, stride, m_scratchVBO))
 		return D3D_OK;
