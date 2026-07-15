@@ -207,6 +207,9 @@ static Int pendingDropDown = DROPDOWN_NONE;
 static AnimateWindowManager *localAnimateWindowManager = nullptr;
 static Bool notShown = TRUE;
 static Bool FirstTimeRunningTheGame = TRUE;
+// GeneralsX @bugfix: >0 — корень меню спрятан от мигания до лоадскрина,
+// счётчик апдейтов до показа (см. MainMenuInit/MainMenuUpdate)
+static Int gxMenuRevealDelay = 0;
 
 static Bool showLogo = FALSE;
 static Int  showFrames = 0;
@@ -691,7 +694,17 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	// set keyboard focus to main parent
 	TheWindowManager->winSetFocus( parentMainMenu );
 
-
+	// GeneralsX @bugfix: между инициализацией меню и появлением лоадскрина
+	// шеллмапа успевает уйти в презент 1-2 кадра голой раскладки — логотип
+	// мигал в правом верхнем углу на чёрном фоне (FirstTimeRunningTheGame —
+	// статик, при старте процесса всегда TRUE, поэтому фикс общий для обеих
+	// веток). Прячем корневое окно; MainMenuUpdate снимет winHide через
+	// несколько кадров — уже под лоадскрином.
+	if (parentMainMenu)
+	{
+		parentMainMenu->winHide(TRUE);
+		gxMenuRevealDelay = 5;
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -860,6 +873,11 @@ void MainMenuUpdate( WindowLayout *layout, void *userData )
 	}
 	if(DontShowMainMenu && justEntered)
 		justEntered = FALSE;
+
+	// GeneralsX @bugfix: снять анти-мигательный winHide из MainMenuInit —
+	// безусловный счётчик, работает при любых ветках инициализации.
+	if (gxMenuRevealDelay > 0 && --gxMenuRevealDelay == 0 && parentMainMenu)
+		parentMainMenu->winHide(FALSE);
 
 	// GeneralsX @feature BenderAI 21/04/2026 Poll background update check; create dynamic button when update found
 #ifdef SAGE_UPDATE_CHECK
