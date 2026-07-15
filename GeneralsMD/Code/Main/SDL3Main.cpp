@@ -247,6 +247,15 @@ static void FilterPipeWireOpenAL()
 		setenv("ALSOFT_DRIVERS", "opensl", 1);
 		fprintf(stderr, "INFO: OpenAL: ALSOFT_DRIVERS=opensl (Android)\n");
 	}
+	// Щелчки в звуке = пачки underrun'ов OpenSL-очереди (dumpsys media.audio_flinger)
+	// на пиковых кадрах; дефолтная буферизация alsoft ~35мс (512x3) пробивается,
+	// под термотроттлингом — тысячами. 1024x4 @44.1кГц ≈ 93мс — для RTS неощутимо,
+	// запас прочности втрое. Env-опции = ключам [general] alsoft.conf.
+	if (!getenv("ALSOFT_PERIOD_SIZE")) {
+		setenv("ALSOFT_PERIOD_SIZE", "1024", 1);
+		setenv("ALSOFT_PERIODS", "4", 1);
+		fprintf(stderr, "INFO: OpenAL: period 1024x4 (анти-underrun)\n");
+	}
 	#elif defined(__linux__)
 	// Crash: alcOpenDevice() hits 'movaps %xmm1,0x26260(%rbx)' — SSE movaps requires
 	// 16-byte alignment; a misaligned ALCdevice struct faults regardless of backend.
