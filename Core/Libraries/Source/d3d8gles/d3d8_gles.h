@@ -145,9 +145,11 @@ public:
 	DWORD   STDMETHODCALLTYPE GetPriority() override { GX_STUB(0); }
 	void    STDMETHODCALLTYPE PreLoad() override { GX_STUB_VOID(); }
 	D3DRESOURCETYPE STDMETHODCALLTYPE GetType() override { return D3DRTYPE_VERTEXBUFFER; }
-	// Динамические буферы (реализация в resources.cpp): честная D3D-семантика
-	// через glMapBufferRange — DISCARD=орфан ёмкости, NOOVERWRITE=UNSYNCHRONIZED-
-	// мапа диапазона. Прочие — CPU-зеркало + орфан-выгрузка префикса (HWM).
+	// Динамические буферы (реализация в resources.cpp): Lock всегда отдаёт
+	// CPU-зеркало (движок пишет мимо диапазона и после Unlock — прямая мапа
+	// в память драйвера ловила порчу кучи: хрипы в звуке), а Unlock копирует
+	// записанный диапазон в GL через glMapBufferRange (DISCARD=орфан ёмкости,
+	// NOOVERWRITE=UNSYNCHRONIZED). Прочие — орфан-выгрузка префикса (HWM).
 	HRESULT STDMETHODCALLTYPE Lock(UINT offset, UINT size, BYTE **data, DWORD flags) override;
 	HRESULT STDMETHODCALLTYPE Unlock() override;
 	void gx_upload();   // m_data[0..hwm) → GL-буфер (создаёт при первом вызове)
@@ -167,8 +169,10 @@ private:
 	DWORD m_usage; DWORD m_fvf; D3DPOOL m_pool;
 	GLuint m_gl = 0;
 	bool m_dirty = false;
-	bool m_glStorage = false;   // ёмкость выделена в GL (мапаемый динамический путь)
-	void *m_mapped = nullptr;
+	bool m_glStorage = false;   // ёмкость выделена в GL (динамический путь)
+	bool m_pending = false;     // залоченный диапазон ждёт копии в GL на Unlock
+	UINT m_pendOfs = 0, m_pendEnd = 0;
+	DWORD m_pendFlags = 0;
 	UINT m_hwm = 0;   // записанный префикс с последнего DISCARD (см. Lock)
 };
 
@@ -206,8 +210,10 @@ private:
 	DWORD m_usage; D3DFORMAT m_format; D3DPOOL m_pool;
 	GLuint m_gl = 0;
 	bool m_dirty = false;
-	bool m_glStorage = false;   // ёмкость выделена в GL (мапаемый динамический путь)
-	void *m_mapped = nullptr;
+	bool m_glStorage = false;   // ёмкость выделена в GL (динамический путь)
+	bool m_pending = false;     // залоченный диапазон ждёт копии в GL на Unlock
+	UINT m_pendOfs = 0, m_pendEnd = 0;
+	DWORD m_pendFlags = 0;
 	UINT m_hwm = 0;   // записанный префикс с последнего DISCARD (см. Lock)
 };
 
