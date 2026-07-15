@@ -248,17 +248,10 @@ void GXVertexBuffer::gx_upload()
 	GX_GLCHECK();
 }
 
-// Динамические буферы: Lock ВСЕГДА отдаёт CPU-зеркало (движок пишет чуть мимо
-// диапазона и изредка после Unlock — с прямой мапой это порча памяти драйвера,
-// проявлялась хрипами в звуке), Unlock копирует записанный диапазон в GL через
-// glMapBufferRange: DISCARD = орфан ёмкости, NOOVERWRITE = UNSYNCHRONIZED
-// (движок гарантирует непересечение с читаемым GPU — DynamicVBAccess).
-// Это убирает O(N²)-перезаливку растущего префикса: сотни аппендов за кадр ×
-// повторный орфан всего записанного давали 23-83МБ glBufferData на шеллмапе.
-// Статические буферы остаются на полном орфане: их слоты правятся точечно при
-// живых соседях — мапы там рвали тени зданий, glBufferSubData стопорит Mali.
-// Redraw-схема теней (DECRSAT) совместима: данные INCR-прохода лежат в GL-
-// хранилище, аппенды пишут непересекающиеся диапазоны выше.
+// Lock отдаёт CPU-зеркало (HWM-трекинг записанного префикса), Unlock орфанит
+// префикс в GL (gx_upload). Диапазонные мапы на Unlock ДВАЖДЫ давали хрипы в
+// звуке на Mali (даже без выдачи мапнутого указателя движку) — откачено, не
+// возвращаться без решения корня.
 HRESULT GXVertexBuffer::Lock(UINT offset, UINT size, BYTE **data, DWORD flags)
 {
 	if (!data || offset >= m_data.size())
@@ -268,67 +261,12 @@ HRESULT GXVertexBuffer::Lock(UINT offset, UINT size, BYTE **data, DWORD flags)
 		end = (UINT)m_data.size();
 	if (flags & D3DLOCK_DISCARD) m_hwm = end;
 	else if (end > m_hwm) m_hwm = end;
-	if ((m_usage & D3DUSAGE_DYNAMIC) && !(flags & D3DLOCK_READONLY)) {
-		if (m_pending) {   // вложенный лок (D3D так не делает) — расширить диапазон
-			if (offset < m_pendOfs) m_pendOfs = offset;
-			if (end > m_pendEnd) m_pendEnd = end;
-			m_pendFlags |= flags;
-		} else {
-			m_pending = true;
-			m_pendOfs = offset;
-			m_pendEnd = end;
-			m_pendFlags = flags;
-		}
-	}
 	*data = m_data.data() + offset;
 	return D3D_OK;
 }
 
 HRESULT GXVertexBuffer::Unlock()
 {
-	if (m_pending && SDL_GL_GetCurrentContext()) {
-		m_pending = false;
-		if (!m_gl)
-			glGenBuffers(1, &m_gl);
-		glBindBuffer(GL_ARRAY_BUFFER, m_gl);
-		g_gxBufBindDirty = true;
-		if (!m_glStorage) {
-			// первая выгрузка: посеять весь записанный префикс (включая диапазон)
-			glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)m_data.size(),
-			             m_hwm ? m_data.data() : nullptr, GL_STREAM_DRAW);
-			m_glStorage = true;
-			m_dirty = false;
-			g_gxUploadBytes += m_data.size();
-			++g_gxUploadCount;
-			GX_GLCHECK();
-			return D3D_OK;
-		}
-		if (m_pendFlags & D3DLOCK_DISCARD)
-			glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)m_data.size(), nullptr, GL_STREAM_DRAW);
-		// INVALIDATE_RANGE: диапазон переписывается целиком; без DISCARD/NOOVERWRITE
-		// (flags=0) мапа синхронная — семантика обычного D3D-лока.
-		const GLbitfield acc = GL_MAP_WRITE_BIT |
-			((m_pendFlags & (D3DLOCK_DISCARD | D3DLOCK_NOOVERWRITE)) ? GL_MAP_UNSYNCHRONIZED_BIT : 0);
-		void *p = glMapBufferRange(GL_ARRAY_BUFFER, (GLintptr)m_pendOfs,
-		                           (GLsizeiptr)(m_pendEnd - m_pendOfs), acc);
-		if (p) {
-			memcpy(p, m_data.data() + m_pendOfs, m_pendEnd - m_pendOfs);
-			glUnmapBuffer(GL_ARRAY_BUFFER);
-			g_gxUploadBytes += m_pendEnd - m_pendOfs;
-			++g_gxUploadCount;
-		} else {
-			// мапа не удалась — полный орфан записанного префикса
-			GXWARN("VB map failed (ofs=%u len=%u fl=%lX) — орфан", m_pendOfs,
-			       m_pendEnd - m_pendOfs, (unsigned long)m_pendFlags);
-			const GLsizeiptr len = (GLsizeiptr)(m_hwm ? m_hwm : m_data.size());
-			glBufferData(GL_ARRAY_BUFFER, len, m_data.data(), GL_STREAM_DRAW);
-			g_gxUploadBytes += (size_t)len;
-			++g_gxUploadCount;
-		}
-		GX_GLCHECK();
-		return D3D_OK;
-	}
-	m_pending = false;
 	m_dirty = true;
 	gx_upload();
 	return D3D_OK;
@@ -363,63 +301,12 @@ HRESULT GXIndexBuffer::Lock(UINT offset, UINT size, BYTE **data, DWORD flags)
 		end = (UINT)m_data.size();
 	if (flags & D3DLOCK_DISCARD) m_hwm = end;
 	else if (end > m_hwm) m_hwm = end;
-	if ((m_usage & D3DUSAGE_DYNAMIC) && !(flags & D3DLOCK_READONLY)) {
-		if (m_pending) {
-			if (offset < m_pendOfs) m_pendOfs = offset;
-			if (end > m_pendEnd) m_pendEnd = end;
-			m_pendFlags |= flags;
-		} else {
-			m_pending = true;
-			m_pendOfs = offset;
-			m_pendEnd = end;
-			m_pendFlags = flags;
-		}
-	}
 	*data = m_data.data() + offset;
 	return D3D_OK;
 }
 
 HRESULT GXIndexBuffer::Unlock()
 {
-	if (m_pending && SDL_GL_GetCurrentContext()) {
-		m_pending = false;
-		if (!m_gl)
-			glGenBuffers(1, &m_gl);
-		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_gl);
-		g_gxBufBindDirty = true;
-		if (!m_glStorage) {
-			glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)m_data.size(),
-			             m_hwm ? m_data.data() : nullptr, GL_STREAM_DRAW);
-			m_glStorage = true;
-			m_dirty = false;
-			g_gxUploadBytes += m_data.size();
-			++g_gxUploadCount;
-			GX_GLCHECK();
-			return D3D_OK;
-		}
-		if (m_pendFlags & D3DLOCK_DISCARD)
-			glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)m_data.size(), nullptr, GL_STREAM_DRAW);
-		const GLbitfield acc = GL_MAP_WRITE_BIT |
-			((m_pendFlags & (D3DLOCK_DISCARD | D3DLOCK_NOOVERWRITE)) ? GL_MAP_UNSYNCHRONIZED_BIT : 0);
-		void *p = glMapBufferRange(GL_ELEMENT_ARRAY_BUFFER, (GLintptr)m_pendOfs,
-		                           (GLsizeiptr)(m_pendEnd - m_pendOfs), acc);
-		if (p) {
-			memcpy(p, m_data.data() + m_pendOfs, m_pendEnd - m_pendOfs);
-			glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER);
-			g_gxUploadBytes += m_pendEnd - m_pendOfs;
-			++g_gxUploadCount;
-		} else {
-			GXWARN("IB map failed (ofs=%u len=%u fl=%lX) — орфан", m_pendOfs,
-			       m_pendEnd - m_pendOfs, (unsigned long)m_pendFlags);
-			const GLsizeiptr len = (GLsizeiptr)(m_hwm ? m_hwm : m_data.size());
-			glBufferData(GL_ELEMENT_ARRAY_BUFFER, len, m_data.data(), GL_STREAM_DRAW);
-			g_gxUploadBytes += (size_t)len;
-			++g_gxUploadCount;
-		}
-		GX_GLCHECK();
-		return D3D_OK;
-	}
-	m_pending = false;
 	m_dirty = true;
 	gx_upload();
 	return D3D_OK;
