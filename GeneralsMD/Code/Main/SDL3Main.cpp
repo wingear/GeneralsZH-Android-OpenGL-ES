@@ -855,8 +855,27 @@ int main(int argc, char* argv[])
 				static char xresVal[16], yresVal[16];
 				static char xresFlag[] = "-xres";
 				static char yresFlag[] = "-yres";
-				const int yres = winH;
-				int xres = winW;
+				// Масштаб внутреннего рендера для слабых GPU: <files>/resscale.txt
+				// с числом 0.5..1.0 — игра рендерит кадр в уменьшенное разрешение,
+				// пилларбокс-композитор растягивает на окно (тапы пересчитываются
+				// тем же fit-прямоугольником). 0.8 = -36% пикселей.
+				float resScale = 1.0f;
+				{
+					const char *intBase = SDL_GetAndroidInternalStoragePath(); // SDL-owned
+					if (intBase) {
+						char scaleCfg[1024];
+						snprintf(scaleCfg, sizeof(scaleCfg), "%s/resscale.txt", intBase);
+						FILE *sf = fopen(scaleCfg, "r");
+						if (sf) {
+							float v = 0.0f;
+							if (fscanf(sf, "%f", &v) == 1 && v >= 0.5f && v <= 1.0f)
+								resScale = v;
+							fclose(sf);
+						}
+					}
+				}
+				const int yres = ((int)((float)winH * resScale)) & ~1;
+				int xres = (int)((float)winW * resScale);
 				xres &= ~1;  // keep it even
 				snprintf(xresVal, sizeof(xresVal), "%d", xres);
 				snprintf(yresVal, sizeof(yresVal), "%d", yres);
