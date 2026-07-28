@@ -293,6 +293,125 @@ GameEngine *CreateGameEngine(void)
 	return engine;
 }
 
+#if defined(__ANDROID__)
+// GX-FULL: AAssetManager через JNI (SDL3 напрямую не отдаёт).
+static AAssetManager *gx_asset_manager()
+{
+	AAssetManager *mgr = nullptr;
+	JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+	jobject activity = (jobject)SDL_GetAndroidActivity();
+	if (env != nullptr && activity != nullptr) {
+		jclass cls = env->GetObjectClass(activity);
+		jmethodID mid = env->GetMethodID(cls, "getAssets", "()Landroid/content/res/AssetManager;");
+		if (mid != nullptr) {
+			jobject javaAssetMgr = env->CallObjectMethod(activity, mid);
+			if (javaAssetMgr != nullptr) {
+				mgr = AAssetManager_fromJava(env, javaAssetMgr);
+				env->DeleteLocalRef(javaAssetMgr);
+			}
+		}
+		env->DeleteLocalRef(cls);
+	}
+	return mgr;
+}
+
+// GX-FULL: самораспаковка GameData из APK-assets (full-сборка «один APK»).
+// Манифест assets/GameData/manifest.txt: строки "<size>\t<relpath>". Файлы с
+// совпадающим размером пропускаются — повторный запуск бесплатен, прерванная
+// распаковка дозаливается, ручная adb-установка тех же данных не трогается.
+// Нет манифеста (dev-сборка) — тихий no-op. Возвращает true, если данные готовы.
+static bool gx_extract_gamedata(const char *destBase)
+{
+	AAssetManager *mgr = gx_asset_manager();
+	if (mgr == nullptr)
+		return true;
+	AAsset *man = AAssetManager_open(mgr, "GameData/manifest.txt", AASSET_MODE_BUFFER);
+	if (man == nullptr)
+		return true;   // обычная сборка без данных в APK
+	const off_t mlen = AAsset_getLength(man);
+	char *mbuf = (char *)malloc((size_t)mlen + 1);
+	if (mbuf == nullptr) { AAsset_close(man); return false; }
+	if (AAsset_read(man, mbuf, (size_t)mlen) != mlen) {
+		AAsset_close(man);
+		free(mbuf);
+		return false;
+	}
+	mbuf[mlen] = 0;
+	AAsset_close(man);
+	mkdir(destBase, 0755);
+
+	const size_t CHUNK = 1u << 20;
+	char *copyBuf = (char *)malloc(CHUNK);
+	int total = 0, ready = 0, extracted = 0;
+	char *save = nullptr;
+	for (char *line = strtok_r(mbuf, "\n", &save); line; line = strtok_r(nullptr, "\n", &save)) {
+		char *tab = strchr(line, '\t');
+		if (tab == nullptr)
+			continue;
+		*tab = 0;
+		const long long want = atoll(line);
+		char *rel = tab + 1;
+		char *cr = strchr(rel, '\r');
+		if (cr) *cr = 0;
+		if (rel[0] == 0)
+			continue;
+		++total;
+
+		char outPath[1200];
+		snprintf(outPath, sizeof(outPath), "%s/%s", destBase, rel);
+		struct stat st;
+		if (stat(outPath, &st) == 0 && (long long)st.st_size == want) {
+			++ready;
+			continue;
+		}
+		// подкаталоги (Art/Textures/...) — создать по сегментам
+		for (char *p = outPath + strlen(destBase) + 1; *p; ++p) {
+			if (*p == '/') {
+				*p = 0;
+				mkdir(outPath, 0755);
+				*p = '/';
+			}
+		}
+		char assetPath[1100];
+		snprintf(assetPath, sizeof(assetPath), "GameData/%s", rel);
+		AAsset *a = AAssetManager_open(mgr, assetPath, AASSET_MODE_STREAMING);
+		if (a == nullptr) {
+			__android_log_print(ANDROID_LOG_WARN, "GeneralsX", "GameData: нет ассета '%s'", assetPath);
+			continue;
+		}
+		int outFd = open(outPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		bool ok = (outFd >= 0) && (copyBuf != nullptr);
+		long long written = 0;
+		if (ok) {
+			int n;
+			while ((n = AAsset_read(a, copyBuf, CHUNK)) > 0) {
+				if (write(outFd, copyBuf, (size_t)n) != n) { ok = false; break; }   // нет места и т.п.
+				written += n;
+			}
+		}
+		if (outFd >= 0)
+			close(outFd);
+		AAsset_close(a);
+		if (ok && written == want) {
+			++ready;
+			++extracted;
+			__android_log_print(ANDROID_LOG_INFO, "GeneralsX",
+				"GameData: [%d/%d] %s (%lld MB)", ready, total, rel, want >> 20);
+		} else {
+			__android_log_print(ANDROID_LOG_ERROR, "GeneralsX",
+				"GameData: провал извлечения %s (%lld из %lld байт) — места нет?",
+				rel, written, want);
+			unlink(outPath);   // не оставлять обрубок, который потом «совпадёт» по длине
+		}
+	}
+	free(copyBuf);
+	free(mbuf);
+	__android_log_print(ANDROID_LOG_INFO, "GeneralsX",
+		"GameData: готово %d/%d (извлечено сейчас: %d) -> %s", ready, total, extracted, destBase);
+	return ready == total;
+}
+#endif // __ANDROID__
+
 /**
  * main
  *
@@ -352,6 +471,24 @@ int main(int argc, char* argv[])
 		__android_log_print(ANDROID_LOG_INFO, "GeneralsX",
 			"storage: external=%s internal=%s",
 			extFiles ? extFiles : "(null)", files ? files : "(null)");
+
+		// GX-FULL: самораспаковка GameData из APK-assets (если это full-сборка).
+		// Цель: существующий внешний GameData (уважаем ручную установку по кабелю),
+		// иначе — внутреннее хранилище. Дальше штатный выбор каталога подхватит.
+		{
+			char dest[1024];
+			dest[0] = 0;
+			if (extFiles != nullptr) {
+				snprintf(dest, sizeof(dest), "%s/GameData", extFiles);
+				if (access(dest, R_OK) != 0)
+					dest[0] = 0;
+			}
+			if (dest[0] == 0 && files != nullptr)
+				snprintf(dest, sizeof(dest), "%s/GameData", files);
+			if (dest[0] != 0 && !gx_extract_gamedata(dest))
+				__android_log_print(ANDROID_LOG_ERROR, "GeneralsX",
+					"GameData: распаковка не завершена — игра может не загрузиться (проверьте свободное место)");
+		}
 
 		bool chdirOk = false;
 		if (extFiles != nullptr) {
