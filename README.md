@@ -1,14 +1,25 @@
-# Command & Conquer: Generals Zero Hour — Android
+# Command & Conquer: Generals Zero Hour — Android (OpenGL ES backend)
 
-<img src="assets/android-screenshot.png" alt="Generals Zero Hour main menu running on Android tablet" width="600">
+**A fork of [tarek369/GeneralsZH-Android](https://github.com/tarek369/GeneralsZH-Android)
+that replaces DXVK→Vulkan with a hand-written D3D8→OpenGL ES 3.0 backend**, so the
+port runs on mid-range phones whose Vulkan drivers DXVK rejects.
 
-**The full 2003 RTS engine running natively on Android tablets** — not emulation,
-not a compatibility layer. The real C++ engine compiled for arm64, rendering
-DirectX 8 → [DXVK](https://github.com/doitsujin/dxvk) → Vulkan on Adreno/Mali GPUs.
-This is the **first-ever DXVK build for Android**.
+The upstream port is excellent — but it only starts on flagship GPUs. DXVK 2.6
+requires a set of desktop-class Vulkan features (`VK_EXT_robustness2`,
+`graphicsPipelineLibrary`, `transformFeedback`, …). On a Dimensity 7200 (Mali-G615)
+device creation fails outright:
 
-> ⚠️ **You must own a legal copy of the game.** No game assets are included or
-> distributed. See [How to Play](#how-to-play) below.
+```
+info: Required Vulkan extension VK_EXT_robustness2 not supported
+err:  DxvkAdapter: Failed to create device
+```
+
+This fork adds **`libd3d8_gles.so`** — a drop-in reimplementation of the D3D8
+subset the engine actually uses, on top of GLES 3.0. The engine is unchanged in
+its rendering logic: it still speaks DirectX 8, we just answer in GLES.
+
+> ⚠️ **You must own a legal copy of the game.** No game assets are included in
+> this repository or in any release built from it.
 
 ---
 
@@ -16,215 +27,135 @@ This is the **first-ever DXVK build for Android**.
 
 | Feature | Status |
 |---------|--------|
-| Engine init (all subsystem stores) | ✅ |
-| DXVK D3D8→Vulkan rendering | ✅ |
-| Main menu renders with text | ✅ |
-| Touch input (tap, drag, pinch) | ✅ |
-| Audio playback | ❌ OpenAL initializes but no sound yet |
-| Full gameplay session (skirmish) | ✅ |
+| D3D8 → GLES 3.0 rendering (`libd3d8_gles.so`) | ✅ |
+| Main menu, text, shell map | ✅ |
+| Skirmish gameplay | ✅ |
+| Shadows — volumes, projected, decals | ✅ |
+| Water, particles, heat-haze (smudge) | ✅ |
+| Audio (OpenAL Soft / OpenSL) | ✅ (occasional clicks under thermal throttling) |
+| Touch controls (RTS gesture set) | ✅ |
+| Video cutscenes (FFmpeg) | ✅ |
+| Multiplayer | ❌ untested |
 
-**Tested on:** OnePlus Pad 2 (Snapdragon 8 Gen 3, Adreno 830, 3392×2400)
+Frame pacing is capped by the engine's fixed 30 Hz logic tick, so **30 fps is the
+ceiling by design** (`BaseFps=30`, deliberately never changed — it is what keeps
+replays and multiplayer deterministic).
+
+### Tested devices
+
+| Device | SoC / GPU | Result |
+|--------|-----------|--------|
+| Nothing Phone (2a) | Dimensity 7200 Pro, Mali-G615 | Full 30 fps in menu and skirmish |
+| Redmi Note 11S | Helio G96, Mali-G57 MC2 | Playable; needs Medium LOD + render scale (see below) |
+
+DXVK is still available on the same build — drop a file called `renderer.txt`
+containing `dxvk` into the app's internal storage to switch back. GLES is the
+default.
 
 ---
 
-## How to Play
+## How to play
 
-### What you need
+1. Grab the APK from the [Releases page](../../releases) and install it.
+2. Copy your own game data to
+   `Android/data/me.generalsx.zh/files/GameData/` — all `.big` files from your
+   Generals + Zero Hour install, flat in that folder.
+3. Launch **Generals ZH**.
 
-1. **An Android tablet** with:
-   - **arm64-v8a** architecture (all modern tablets)
-   - **Android 7.0+** (API 24+, for system Vulkan support)
-   - A **Vulkan-capable GPU** (Adreno 7xx+, Mali-G77+, or equivalent)
-   - **~3GB free RAM** for the game process
-   - **~2.5GB storage** for game data
+Fonts are bundled and extracted on first launch. If your copy lacks
+`Art/Textures/shadow.tga` and `shadowi.tga` (some repacks drop the base
+`Textures.big`), place them in `GameData/Art/Textures/` — otherwise unit shadow
+blobs render as grey squares.
 
-2. **A legal copy of C&C Generals Zero Hour**:
-   - [Steam](https://store.steampowered.com/app/2732960/) (~$5 on sale, includes base game + Zero Hour)
-   - Or any retail/EA App/Origin install
-   - You need the **Complete Edition** or both Generals + Zero Hour installed
+### Tuning for weak GPUs
 
-### Step 1: Download the APK
+Two knobs, both read from the app's internal storage on startup:
 
-Grab the latest APK from the [**Releases page**](../../releases).
+| File | Content | Effect |
+|------|---------|--------|
+| `resscale.txt` | `0.5` … `1.0` | Internal render resolution scale; the frame is upscaled to the window and taps are remapped. `0.8` is a good default on Mali-G57 |
+| `Options.ini` (in `GameData/`) | `StaticGameLOD = Medium` | Engine LOD: shadow volumes become decals, fewer particles — roughly halves draw calls |
 
-### Step 2: Install the APK
+Measured on Redmi Note 11S over the deterministic shell-map cycle: heavy scenes
+went from 66–82 ms/frame to 42–46 ms with both knobs applied.
+
+---
+
+## Build from source
+
+See [`docs/ANDROID-GLES-BUILD.md`](docs/ANDROID-GLES-BUILD.md) for the full
+toolchain setup and the scripts in
+[`scripts/build/android/gles/`](scripts/build/android/gles/).
+
+Short version:
 
 ```bash
-# Enable "Install from unknown sources" for your file manager first
-adb install GeneralsZH-full.apk
+git submodule update --init references/fbraz3-dxvk   # D3D8 headers (ABI source of truth)
+export ANDROID_NDK_HOME=/path/to/android-ndk-r27b
+export GENERALS_SRC=$PWD
 
-# Or transfer the APK to your tablet and tap it in Files
+scripts/build/android/gles/build-engine.sh    # configure + build libmain.so + libd3d8_gles.so
+scripts/build/android/gles/package-apk.sh     # repackage a signed, debuggable APK
 ```
-
-### Step 3: Copy your game data
-
-The game needs its `.big` archive files on your tablet's filesystem:
-
-```bash
-# Create the game data directory on the tablet
-adb shell mkdir -p /sdcard/Android/data/me.generalsx.zh/files/GameData/Data
-
-# Copy ALL .big files from your PC install to the tablet
-# (from your Generals install directory, typically):
-#   C:\Program Files (x86)\Steam\steamapps\common\Generals\
-adb push "*.big" /sdcard/Android/data/me.generalsx.zh/files/GameData/Data/
-
-# The fonts are bundled in the APK and extract automatically on first launch.
-```
-
-**Required .big files** (copy all of these from your install's `Data/` folder):
-
-| File | Contents |
-|------|----------|
-| `INI.big` | Base game INI data (weapons, objects, etc.) |
-| `INIZH.big` | Zero Hour INI data |
-| `Textures.big` / `TexturesZH.big` | Game textures |
-| `Audio.big` / `AudioZH.big` | Sound effects |
-| `Music.big` / `MusicZH.big` | Music tracks |
-| `MapsZH.big` | Map data |
-| `Terrain.big` / `TerrainZH.big` | Terrain data |
-| `W3D.big` / `W3DZH.big` | 3D models |
-| `English.big` / `EnglishZH.big` | English text/speech |
-| `Speech*.big` | Voice-over files |
-| `Window.big` / `WindowZH.big` | UI textures |
-| `ShadersZH.big` | Shaders |
-
-### Step 4: Play
-
-Launch **"Generals ZH"** from your app drawer. The main menu should appear
-within a few seconds.
 
 ---
 
-## Touch Controls
-
-The touch input system maps touchscreen gestures to the RTS mouse semantics the
-2003 engine expects:
-
-| Gesture | Action |
-|---------|--------|
-| **Tap** | Left-click (select unit, click button) |
-| **Tap and hold (600ms)** | Right-click (context menu, deselect) |
-| **Drag** | Left-click drag (selection box) |
-| **Two-finger drag** | Right-click drag (camera pan) |
-| **Two-finger pinch** | Mouse wheel (zoom in/out) |
-
----
-
-## Build from Source
-
-### Prerequisites
-
-- **Android NDK r27** (27.1.12297006)
-- **Android SDK** with build-tools 35.0.0
-- **CMake 3.25+** and **Ninja**
-- **Meson** (for DXVK cross-compilation)
-- **Android Studio** or Gradle 8.7+ (for the APK packaging)
-
-### Build steps
-
-```bash
-# Clone
-git clone https://github.com/tarek369/GeneralsZH-Android.git
-cd GeneralsZH-Android
-
-# Initialize the DXVK fork submodule
-git submodule update --init references/fbraz3-dxvk
-
-# Configure + build the native engine (arm64-v8a)
-cmake --preset android-game
-cmake --build build/android-game --target z_generals
-
-# Package the APK (stages fonts, DXVK .so, SDL3 .so, etc.)
-./scripts/build/android/package-android-zh.sh
-
-# The signed APK appears at:
-#   android/app/build/outputs/apk/release/app-release.apk
-```
-
-For more details, see [`android.md`](android.md) — the complete engineering log
-of every bug found and fixed during the port.
-
----
-
-## What This Port Involved
-
-Getting a 2003 Windows DirectX 8 game running natively on Android required:
-
-1. **DXVK for Android aarch64** — DXVK had never been built for Android. Required
-   gating x86 SSE flags, fixing the SDL3 WSI soname, and a high-DPI WSI patch.
-2. **Android NDK cross-compilation** of the 500k LOC engine — resolving every
-   missing POSIX function (`pthread_cancel`, `glob`, `sys/timeb`), every libc++
-   difference (`std::from_chars` float overload missing), and every assumption
-   the engine made about having a writable filesystem.
-3. **BIG archive file override** — the engine's archive system loaded base
-   Generals data instead of Zero Hour data because of a `multimap::insert` hint
-   ordering bug. Fixed with erase-and-reinsert to guarantee override precedence.
-4. **Memory allocator coexistence** — the engine's custom DMA allocator
-   intercepted all `operator delete` calls, including those from OpenAL and
-   libc++. Fixed with a magic cookie check to distinguish engine allocations.
-5. **DXVK device creation** — the `CreateDevice` call failed because the engine's
-   fullscreen format-selection path returned `D3DFMT_UNKNOWN` on Android (no
-   desktop display modes). Fixed by forcing the windowed format path on all
-   non-Windows platforms.
-6. **Font extraction** — Android APK assets are invisible to `fopen()`. The
-   engine's FreeType font locator expects `fonts/*.ttf` on the filesystem.
-   Added JNI-based extraction from `AAssetManager` on first launch.
-
-**Full bug list with root causes and fixes:** [`android.md`](android.md)
-
----
-
-## Architecture
+## How the GLES backend works
 
 ```
-┌──────────────────────────────────────────────┐
-│              Game Engine (C++)                │
-│         (~500k LOC, GPL v3 source)            │
-├──────────────────────────────────────────────┤
-│  Graphics: DirectX 8 API calls                │
-│     ↓                                         │
-│  DXVK (libdxvk_d3d8.so) — D3D8 → Vulkan      │
-│     ↓                                         │
-│  Android Vulkan Driver (Adreno / Mali)        │
-├──────────────────────────────────────────────┤
-│  Windowing: SDL3 (touch → synthetic mouse)    │
-│  Audio: OpenAL Soft                           │
-│  Video: FFmpeg (stubbed for now)              │
-├──────────────────────────────────────────────┤
-│  Android OS (arm64-v8a, API 24+)              │
-└──────────────────────────────────────────────┘
+┌───────────────────────────────────────────────┐
+│            Game engine (unchanged)             │
+│     DirectX 8 calls — fixed-function only      │
+├───────────────────────────────────────────────┤
+│  libd3d8_gles.so                               │
+│    • same d3d8.h ABI, Direct3DCreate8 export   │
+│    • FVF parser → vertex attribute layout      │
+│    • one uber-shader emulating the fixed       │
+│      function pipeline: 2 texture stages,      │
+│      combiner ops, alpha test, vertex lighting │
+│    • render-to-texture, stencil shadow volumes │
+│    • per-draw GL state caching                 │
+├───────────────────────────────────────────────┤
+│  OpenGL ES 3.0 driver (Mali / Adreno)          │
+└───────────────────────────────────────────────┘
 ```
 
-The engine speaks DirectX 8. DXVK translates those calls to Vulkan. The Android
-Vulkan driver renders to the screen. No Wine, no QEMU, no emulation — the engine
-itself is compiled as a native Android shared library (`libmain.so`).
+The engine reports pixel/vertex shader caps as 0, so it selects its own
+fixed-function paths — which is exactly the subset that maps cleanly onto GLES.
+
+The interesting parts (and the bugs that took the longest to find) are written up
+in [`docs/GLES-BACKEND.md`](docs/GLES-BACKEND.md): why EGL depth/stencil does not
+survive mid-frame FBO switches on a tiler, how a `0x80808080` stencil reference
+value silently becomes `0` in GL, and why `glMapBufferRange` is unusable on this
+Mali driver.
 
 ---
 
-## Lineage & Credits
+## Lineage & credits
 
-This port stands on a chain of community work:
+This fork stands on a chain of community work:
 
 - **Westwood / EA Pacific** — the original game
 - **EA** — the GPL v3 source release
-- **[TheSuperHackers](https://github.com/TheSuperHackers/GeneralsGameCode)** — community mainline: build modernization, VC6→modern toolchain, cross-platform groundwork
-- **[Fighter19](https://github.com/Fighter19/CnC_Generals_Zero_Hour)** — original Unix/64-bit port: SDL3, DXVK approach, FreeType text rendering
-- **[fbraz3/GeneralsX](https://github.com/fbraz3/GeneralsX)** — macOS/Linux port integrating the above
-- **[ammaarreshi/Generals-Mac-iOS-iPad](https://github.com/ammaarreshi/Generals-Mac-iOS-iPad)** — iOS/iPadOS port (DXVK-on-iOS, touch controls, app lifecycle)
-- **This fork** — the Android arm64 port
-- **DXVK, SDL3, OpenAL Soft, Liberation Fonts** — the open-source load-bearing walls
+- **[TheSuperHackers](https://github.com/TheSuperHackers/GeneralsGameCode)** — community mainline, build modernization
+- **[Fighter19](https://github.com/Fighter19/CnC_Generals_Zero_Hour)** — Unix/64-bit port: SDL3, DXVK approach, FreeType text
+- **[fbraz3/GeneralsX](https://github.com/fbraz3/GeneralsX)** — macOS/Linux port, D3D8 headers used here
+- **[ammaarreshi/Generals-Mac-iOS-iPad](https://github.com/ammaarreshi/Generals-Mac-iOS-iPad)** — iOS/iPadOS port, touch controls
+- **[tarek369/GeneralsZH-Android](https://github.com/tarek369/GeneralsZH-Android)** — **the direct upstream of this fork**: the Android arm64 port, NDK build, APK packaging, first-ever DXVK-for-Android build
+- **This fork** — the D3D8→GLES 3.0 backend, mid-range GPU support, shadow/water/particle fixes, audio, render scaling
 
-Engine code is **GPL v3** (EA's source release → the chain above → this fork).
-Game assets are not included, not licensed here, and not distributed.
+Engine code is **GPL v3** (EA's release → the chain above → this fork).
 
 ---
 
 ## Legal
 
-This project does not include or distribute any game assets, data files, or
- copyrighted game content. It is an engine port that requires the user to
- provide their own legally-obtained copy of Command & Conquer Generals Zero Hour.
+This repository contains no game assets, data files, or copyrighted game content.
+It is an engine port; you must supply your own legally obtained copy of the game.
+
+The packaging scripts include an option to bundle *your own* game data into a
+single APK for convenience on *your own* devices. **An APK built that way contains
+EA's copyrighted assets and must not be redistributed.**
 
 Command & Conquer is a trademark of Electronic Arts Inc. This project is not
 affiliated with or endorsed by Electronic Arts.

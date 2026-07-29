@@ -1,4 +1,4 @@
-build/
-references/
+/build/
+/references/
 *.log
 .gradle/
