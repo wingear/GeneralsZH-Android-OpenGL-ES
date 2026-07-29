@@ -1,5 +1,17 @@
 # Command & Conquer: Generals Zero Hour — Android (OpenGL ES backend)
 
+<img src="assets/photo-main-menu.jpg" alt="Generals Zero Hour main menu running on a phone" width="100%">
+
+<table>
+<tr>
+<td width="50%"><img src="assets/photo-skirmish.jpg" alt="Skirmish: base under construction, full UI and command bar" width="100%"></td>
+<td width="50%"><img src="assets/photo-general-select.jpg" alt="General selection screen: USA Air Force General" width="100%"></td>
+</tr>
+</table>
+
+*Running on a Redmi Note 11S (Helio G96, Mali-G57) — a device DXVK cannot even
+create a Vulkan device on.*
+
 **A fork of [tarek369/GeneralsZH-Android](https://github.com/tarek369/GeneralsZH-Android)
 that replaces DXVK→Vulkan with a hand-written D3D8→OpenGL ES 3.0 backend**, so the
 port runs on mid-range phones whose Vulkan drivers DXVK rejects.
