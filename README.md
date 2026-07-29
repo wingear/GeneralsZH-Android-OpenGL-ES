@@ -74,6 +74,18 @@ default.
    Generals + Zero Hour install, flat in that folder.
 3. Launch **Generals ZH**.
 
+### Where to get the game data
+
+Any legitimate copy works — the port only needs the `.big` archives:
+
+- **[Steam](https://store.steampowered.com/app/2732960/)** — cheapest and
+  easiest, includes the base game and Zero Hour. Files land in
+  `…\steamapps\common\Command and Conquer Generals Zero Hour\`
+- EA App / Origin, or any retail install
+
+Copy every `.big` file from that folder. You need roughly **2 GB free** on the
+phone for them.
+
 Fonts are bundled and extracted on first launch. If your copy lacks
 `Art/Textures/shadow.tga` and `shadowi.tga` (some repacks drop the base
 `Textures.big`), place them in `GameData/Art/Textures/` — otherwise unit shadow
@@ -116,6 +128,40 @@ Two knobs, both read from the app's internal storage on startup:
 
 Measured on Redmi Note 11S over the deterministic shell-map cycle: heavy scenes
 went from 66–82 ms/frame to 42–46 ms with both knobs applied.
+
+---
+
+## Troubleshooting
+
+### "There was a problem parsing the package"
+
+Reported on Samsung / Android 14 — and it was **free space**, not a corrupt
+download. Android needs room for its own copy of the package while installing,
+and the game needs room for the data afterwards; when storage runs short the
+installer reports this same unhelpful message. After freeing space the very same
+APK installed and the game ran normally.
+
+| What | Space |
+|------|-------|
+| The APK | ~130 MB |
+| Installation overhead (system's own copy) | a few hundred MB |
+| Game data (`.big` files) | ~2 GB |
+| A build with the data bundled inside | that size again while it extracts |
+
+Keep ~3 GB free for the plain APK, ~6 GB if you use a data-bundled build. Also
+check that the file transferred completely — a truncated copy produces the same
+error.
+
+### Installation fails over an existing copy
+
+Uninstall the old build first. Releases are signed with the standard Android
+debug key, and Android refuses to replace a package that was signed with a
+different key.
+
+### Grey squares under units instead of shadows
+
+Your copy is missing `shadow.tga` / `shadowi.tga` — see
+[Where to get the game data](#where-to-get-the-game-data).
 
 ---
 
