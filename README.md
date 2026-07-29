@@ -9,8 +9,8 @@
 </tr>
 </table>
 
-*Running on a Redmi Note 11S (Helio G96, Mali-G57) — a device DXVK cannot even
-create a Vulkan device on.*
+*Running on a CMF Phone 2 Pro (Dimensity 7300 Pro, Mali-G615 MC2) — a device
+DXVK cannot even create a Vulkan device on.*
 
 **A fork of [tarek369/GeneralsZH-Android](https://github.com/tarek369/GeneralsZH-Android)
 that replaces DXVK→Vulkan with a hand-written D3D8→OpenGL ES 3.0 backend**, so the
@@ -57,7 +57,7 @@ replays and multiplayer deterministic).
 
 | Device | SoC / GPU | Result |
 |--------|-----------|--------|
-| Nothing Phone (2a) | Dimensity 7200 Pro, Mali-G615 | Full 30 fps in menu and skirmish |
+| CMF Phone 2 Pro | Dimensity 7300 Pro, Mali-G615 MC2 | Full 30 fps in menu and skirmish |
 | Redmi Note 11S | Helio G96, Mali-G57 MC2 | Playable; needs Medium LOD + render scale (see below) |
 
 DXVK is still available on the same build — drop a file called `renderer.txt`
@@ -78,6 +78,32 @@ Fonts are bundled and extracted on first launch. If your copy lacks
 `Art/Textures/shadow.tga` and `shadowi.tga` (some repacks drop the base
 `Textures.big`), place them in `GameData/Art/Textures/` — otherwise unit shadow
 blobs render as grey squares.
+
+## Touch controls
+
+The 2003 engine expects a mouse with two buttons, a scroll wheel and a cursor
+that exists even when nothing is pressed. Mapping that onto a touchscreen
+naively (tap = left click, long press = right click) makes an RTS miserable, so
+this fork ships a gesture scheme built around *"the map lives under your
+finger"*:
+
+| Gesture | Action |
+|---------|--------|
+| Tap on the world | Left click — order, rally point, button |
+| Drag one finger | Pan the camera; the map tracks your finger 1:1 |
+| Double tap on a unit | Select every unit of that type on screen |
+| Double tap on the ground | Deselect (right click) |
+| Double tap, then hold and drag | Selection box — the first click is swallowed, so you never issue a stray order |
+| Long press, finger still | Right click |
+| Two-finger drag | Pan; **pinch** zooms 1:1 through the actual camera height, so the ground stays glued to your fingers |
+| Drag over the UI | Ordinary left-drag, for scrollbars and lists |
+| While placing a building | One finger positions it, a second finger rotates it toward that point; lift both to place |
+
+Everything is one state machine over SDL finger events, so the same code path
+serves Android and iOS. The details that make it feel right are small: taps fire
+immediately rather than waiting out the double-tap window (no perceptible input
+lag), a dead zone keeps a slightly smudged tap a tap, and after you lift the
+rotation finger the building goes back to following the first one.
 
 ### Tuning for weak GPUs
 
