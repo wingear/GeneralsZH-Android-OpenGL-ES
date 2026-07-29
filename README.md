@@ -117,7 +117,7 @@ immediately rather than waiting out the double-tap window (no perceptible input
 lag), a dead zone keeps a slightly smudged tap a tap, and after you lift the
 rotation finger the building goes back to following the first one.
 
-### Tuning for weak GPUs
+## Tuning for weak GPUs
 
 Two knobs, both read from the app's internal storage on startup:
 
