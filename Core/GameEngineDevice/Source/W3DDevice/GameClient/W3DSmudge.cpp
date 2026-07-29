@@ -45,7 +45,16 @@
 SmudgeManager *TheSmudgeManager=nullptr;
 
 W3DSmudgeManager::W3DSmudgeManager()
+	: m_backgroundTexture(nullptr),
+	  m_indexBuffer(nullptr),
+	  m_backBufferWidth(0),
+	  m_backBufferHeight(0)
 {
+	// GX-bugfix: члены обязаны быть занулены до первого ReAcquireResources()->
+	// ReleaseResources(): тот делает REF_PTR_RELEASE(m_backgroundTexture/m_indexBuffer),
+	// а на неинициализированной памяти (ASan заполняет свежий malloc 0xbe) это
+	// Release_Ref() по мусорному указателю → краш. В обычной сборке маскировалось
+	// зануляющим Scudo.
 }
 
 W3DSmudgeManager::~W3DSmudgeManager()

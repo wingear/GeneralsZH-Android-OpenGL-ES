@@ -29,6 +29,7 @@
 #include "Common/AsciiString.h"
 #include "Common/GameMemory.h"
 #include "Common/PerfTimer.h"
+#include "Common/gx_asan_untag.h"  // GX-ASAN: снять TBI-тег с dirent из readdir
 #include "StdDevice/Common/StdLocalFileSystem.h"
 #include "StdDevice/Common/StdLocalFile.h"
 
@@ -39,6 +40,21 @@
 #include <dirent.h>
 #include <strings.h>
 #include <sys/stat.h>
+#if defined(__ANDROID__)
+#include <fcntl.h>        // open, O_DIRECTORY
+#include <sys/syscall.h>  // SYS_getdents64
+#include <unistd.h>       // syscall, close
+// GX-ASAN: перечисление каталога сырым getdents64 в СВОЙ буфер — обходит и перехватчик
+// readdir рантайма ASan (падает на тегированном dirent из буфера DIR), и тег в самом
+// dirent. Используется в resolveCaseInsensitivePath и getFileListInDirectory.
+struct GxLinuxDirent64 {
+	ino64_t        d_ino;
+	off64_t        d_off;
+	unsigned short d_reclen;
+	unsigned char  d_type;
+	char           d_name[];
+};
+#endif
 #endif
 
 #ifndef _WIN32
@@ -81,18 +97,28 @@ static bool resolveCaseInsensitivePath(const std::string &base, const std::strin
 			cur = probe;
 			continue;
 		}
-		DIR *d = opendir(cur.empty() ? "." : cur.c_str());
-		if (d == nullptr)
+		// GX-ASAN: getdents64 вместо opendir/readdir — перехватчик readdir рантайма ASan
+		// роняется на тегированном dirent из буфера DIR. Своим буфером обходим и его, и тег.
+		int dfd = open(cur.empty() ? "." : cur.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		if (dfd < 0)
 			return false;
 		bool found = false;
-		while (dirent *e = readdir(d)) {
-			if (strcasecmp(e->d_name, comp.c_str()) == 0) {
-				cur = cur.empty() ? std::string(e->d_name) : cur + "/" + e->d_name;
-				found = true;
+		alignas(8) char dbuf[8192];
+		while (!found) {
+			long nread = syscall(SYS_getdents64, dfd, dbuf, sizeof(dbuf));
+			if (nread <= 0)
 				break;
+			for (long off = 0; off < nread; ) {
+				auto *e = reinterpret_cast<GxLinuxDirent64 *>(dbuf + off);
+				off += e->d_reclen;
+				if (strcasecmp(e->d_name, comp.c_str()) == 0) {
+					cur = cur.empty() ? std::string(e->d_name) : cur + "/" + e->d_name;
+					found = true;
+					break;
+				}
 			}
 		}
-		closedir(d);
+		close(dfd);
 		if (!found)
 			return false;
 	}
@@ -248,20 +274,89 @@ void StdLocalFileSystem::getFileListInDirectory(const AsciiString& currentDirect
 	AsciiString asciisearch;
 	asciisearch = originalDirectory;
 	asciisearch.concat(currentDirectory);
-	auto searchExt = std::filesystem::path(searchName.str()).extension();
 	if (asciisearch.isEmpty()) {
 		asciisearch = ".";
 	}
 
-	std::string fixedDirectory(asciisearch.str());
+#if defined(__ANDROID__)
+	// GX-ASAN: две несовместимости ASan на Android ловятся в этой функции:
+	// (1) std::filesystem::directory_iterator и перехватчик readdir разыменовывают
+	//     тегированный (TBI) dirent из буфера DIR → shadow-проверка ASan падает;
+	// (2) out-of-line методы std::string/std::filesystem в libc++_shared.so освобождают
+	//     asan-буфер через bionic free → "pointer tag truncated" abort (аллокаторы
+	//     libmain↔libc++_shared не совпадают).
+	// Поэтому Android-ветка НЕ использует ни std::string, ни std::filesystem: каталог
+	// читаем сырым getdents64 в свой стековый буфер, пути строим в char[], результаты —
+	// в AsciiString (куча движка = asan). Поведение эквивалентно std::filesystem-версии.
 
+	// fixedDir: asciisearch с '\\'->'/' в стековом буфере.
+	char fixedDir[2048];
+	{
+		const char *s = asciisearch.str();
+		size_t i = 0;
+		for (; s[i] != '\0' && i < sizeof(fixedDir) - 1; ++i)
+			fixedDir[i] = (s[i] == '\\') ? '/' : s[i];
+		fixedDir[i] = '\0';
+	}
+
+	int dfd = open(fixedDir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dfd < 0) {
+		DEBUG_LOG(("StdLocalFileSystem::getFileListInDirectory - Error opening directory %s", fixedDir));
+		return;
+	}
+	// Расширение искомого (регистрозависимо, как ==-сравнение std::filesystem::path).
+	const char *searchExtC = strrchr(searchName.str(), '.');
+	if (searchExtC == nullptr) searchExtC = "";
+	const size_t baseLen = strlen(fixedDir);
+	const bool baseHasSlash = (baseLen > 0 && fixedDir[baseLen - 1] == '/');
+	const char *baseDir = fixedDir;
+
+	alignas(8) char dbuf[8192];
+	for (;;) {
+		long n = syscall(SYS_getdents64, dfd, dbuf, sizeof(dbuf));
+		if (n <= 0)
+			break;
+		for (long off = 0; off < n; ) {
+			auto *d = reinterpret_cast<GxLinuxDirent64 *>(dbuf + off);
+			off += d->d_reclen;
+			const char *nm = d->d_name;   // в СВОЁМ буфере, без тега
+			if (strcmp(nm, ".") == 0 || strcmp(nm, "..") == 0)
+				continue;
+			char fullbuf[2048];
+			snprintf(fullbuf, sizeof(fullbuf), baseHasSlash ? "%s%s" : "%s/%s", baseDir, nm);
+			bool isDir;
+			if (d->d_type == DT_DIR)      isDir = true;
+			else if (d->d_type == DT_REG) isDir = false;
+			else {   // DT_UNKNOWN / DT_LNK — уточняем stat'ом
+				struct stat st;
+				isDir = (stat(fullbuf, &st) == 0 && S_ISDIR(st.st_mode));
+			}
+			if (!isDir) {
+				const char *nmExt = strrchr(nm, '.');
+				if (nmExt == nullptr) nmExt = "";
+				if (strcmp(nmExt, searchExtC) == 0) {
+					AsciiString newFilename = fullbuf;
+					if (filenameList.find(newFilename) == filenameList.end()) {
+						filenameList.insert(newFilename);
+					}
+				}
+			} else if (searchSubdirectories) {
+				// рекурсия совпадает с оригиналом: leaf-имя подкаталога как currentDirectory.
+				AsciiString tempsearchstr(nm);
+				getFileListInDirectory(tempsearchstr, originalDirectory, searchName, filenameList, searchSubdirectories);
+			}
+		}
+	}
+	close(dfd);
+#else
+	auto searchExt = std::filesystem::path(searchName.str()).extension();
+	std::string fixedDirectory(asciisearch.str());
 #ifndef _WIN32
 	// Replace backslashes with forward slashes on unix
 	std::replace(fixedDirectory.begin(), fixedDirectory.end(), '\\', '/');
 #endif
-
-	Bool done = FALSE;
 	std::error_code ec;
+	Bool done = FALSE;
 
 	auto iter = std::filesystem::directory_iterator(fixedDirectory.c_str(), ec);
 	// The default iterator constructor creates an end iterator
@@ -313,6 +408,7 @@ void StdLocalFileSystem::getFileListInDirectory(const AsciiString& currentDirect
 			done = iter == std::filesystem::directory_iterator();
 		}
 	}
+#endif
 }
 
 Bool StdLocalFileSystem::getFileInfo(const AsciiString& filename, FileInfo *fileInfo) const

@@ -32,6 +32,7 @@
 #include <errno.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include "Common/gx_asan_untag.h"  // GX-ASAN: снять TBI-тег с ifaddrs из getifaddrs
 #endif
 
 IPEnumeration::IPEnumeration()
@@ -95,14 +96,19 @@ EnumeratedIP * IPEnumeration::getAddresses()
 	struct ifaddrs *ifaddr = nullptr;
 	if (getifaddrs(&ifaddr) == 0)
 	{
-		for (struct ifaddrs *ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next)
+		// GX-ASAN: getifaddrs отдаёт связный список в тегированной (TBI) bionic-куче;
+		// инлайновая shadow-проверка ASan падает на тегах ifa/ifa_next/ifa_addr — снимаем
+		// тег при обходе. ВАЖНО: во freeifaddrs передаём ОРИГИНАЛЬНЫЙ тегированный ifaddr.
+		for (struct ifaddrs *ifa = (struct ifaddrs *)gx_untag_ptr(ifaddr); ifa != nullptr;
+		     ifa = (struct ifaddrs *)gx_untag_ptr(ifa->ifa_next))
 		{
-			if (ifa->ifa_addr == nullptr)
+			struct sockaddr *ifaAddr = (struct sockaddr *)gx_untag_ptr(ifa->ifa_addr);
+			if (ifaAddr == nullptr)
 			{
 				continue;
 			}
 
-			if (ifa->ifa_addr->sa_family != AF_INET)
+			if (ifaAddr->sa_family != AF_INET)
 			{
 				continue;
 			}
@@ -112,7 +118,7 @@ EnumeratedIP * IPEnumeration::getAddresses()
 				continue;
 			}
 
-			const sockaddr_in *addr = reinterpret_cast<const sockaddr_in *>(ifa->ifa_addr);
+			const sockaddr_in *addr = reinterpret_cast<const sockaddr_in *>(ifaAddr);
 			// GeneralsX @bugfix BenderAI 31/03/2026 Use ntohl to convert from network byte order before extracting octets;
 			// reading s_addr byte-by-byte on little-endian platforms reverses the IPv4 octets.
 			const UnsignedInt hostAddr = ntohl(addr->sin_addr.s_addr);

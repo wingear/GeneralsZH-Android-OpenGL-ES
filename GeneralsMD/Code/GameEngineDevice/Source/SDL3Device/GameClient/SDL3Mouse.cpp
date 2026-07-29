@@ -45,6 +45,7 @@
 #include "Common/Debug.h"
 #include "Common/file.h"
 #include "Common/FileSystem.h"
+#include "Common/gx_asan_untag.h"  // GX-ASAN: снять TBI-тег с SDL_Surface перед чтением полей
 
 /**
  * AnimatedCursor - Helper struct for cursor animation (fighter19 pattern)
@@ -286,7 +287,9 @@ AnimatedCursor* SDL3Mouse::loadCursorFromFile(const char* filepath)
 				const Uint32 frame_duration_ms = (Uint32)((clamped_rate * 1000) / 60);
 				SDL_CursorFrameInfo frame_infos[MAX_2D_CURSOR_ANIM_FRAMES];
 				#ifdef __linux__
-				SDL_Surface *first_surface = cursor->m_frameSurfaces[0];
+				// GX-ASAN: SDL кладёт SDL_Surface в тегированную (TBI) кучу — снимаем тег
+				// перед чтением полей (->w/->h) инструментированным кодом.
+				SDL_Surface *first_surface = (SDL_Surface *)gx_untag_ptr(cursor->m_frameSurfaces[0]);
 				#endif
 
 				for (int i = 0; i < frame_index; ++i)

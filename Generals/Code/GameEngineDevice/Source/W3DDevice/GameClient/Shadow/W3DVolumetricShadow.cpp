@@ -568,7 +568,10 @@ class W3DShadowGeometry : public RefCountClass, public	HashableClass
 
 	public:
 
-		W3DShadowGeometry() { };
+		// GX-bugfix: m_meshCount/m_numTotalsVerts ОБЯЗАНЫ быть занулены — initFromMesh/
+		// initFromHLOD читают m_meshCount ДО присваивания (geomMesh=&m_meshList[m_meshCount]);
+		// пустой конструктор оставлял мусор (поле за пределом 4КБ zero-fill) → дикая запись.
+		W3DShadowGeometry() : m_meshCount(0), m_numTotalsVerts(0) { m_namebuf[0] = '\0'; }
 		virtual ~W3DShadowGeometry() override { };
 
 		virtual	const char * Get_Key() override { return m_namebuf;	}

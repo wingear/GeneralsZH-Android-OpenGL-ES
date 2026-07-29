@@ -42,6 +42,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include "Common/gx_asan_untag.h"  // GX-ASAN: снять TBI-тег с env-строк перед чтением
 
 #if defined(_UNIX)
 #include <strings.h>
@@ -328,10 +329,10 @@ static Bool loadPrimaryGameAssets(TBigFileSystem* fileSystem, AsciiString* loade
 	// GeneralsX @feature GitHubCopilot 16/03/2026 Resolve primary asset directory by ENV > INI > default > current.
 #if RTS_ZEROHOUR
 	const char* primaryEnvName = kPrimaryAssetEnvZH;
-	const char* primaryEnvValue = getenv(kPrimaryAssetEnvZH);
+	const char* primaryEnvValue = gx_untag(getenv(kPrimaryAssetEnvZH));
 #else
 	const char* primaryEnvName = kPrimaryAssetEnvGenerals;
-	const char* primaryEnvValue = getenv(kPrimaryAssetEnvGenerals);
+	const char* primaryEnvValue = gx_untag(getenv(kPrimaryAssetEnvGenerals));
 #endif
 	AsciiString sanitizedPrimaryEnvPath;
 	if (sanitizeConfiguredPath(primaryEnvValue, sanitizedPrimaryEnvPath)) {
@@ -347,7 +348,7 @@ static Bool loadPrimaryGameAssets(TBigFileSystem* fileSystem, AsciiString* loade
 	}
 
 	// Backward compatibility with previous env naming.
-	const char* compatibilityEnvValue = getenv("GENERALSX_ASSET_PATH");
+	const char* compatibilityEnvValue = gx_untag(getenv("GENERALSX_ASSET_PATH"));
 	AsciiString sanitizedCompatibilityEnvPath;
 	if (sanitizeConfiguredPath(compatibilityEnvValue, sanitizedCompatibilityEnvPath)) {
 		if (tryLoadBigFiles(fileSystem, sanitizedCompatibilityEnvPath, "env-compat")) {
@@ -360,9 +361,9 @@ static Bool loadPrimaryGameAssets(TBigFileSystem* fileSystem, AsciiString* loade
 	}
 
 #if RTS_ZEROHOUR
-	const char* legacyEnvValue = getenv("CNC_ZH_INSTALLPATH");
+	const char* legacyEnvValue = gx_untag(getenv("CNC_ZH_INSTALLPATH"));
 #else
-	const char* legacyEnvValue = getenv("CNC_GENERALS_INSTALLPATH");
+	const char* legacyEnvValue = gx_untag(getenv("CNC_GENERALS_INSTALLPATH"));
 #endif
 	if (legacyEnvValue != nullptr && legacyEnvValue[0] != '\0') {
 		if (tryLoadBigFiles(fileSystem, AsciiString(legacyEnvValue), "legacy-env")) {
@@ -432,21 +433,21 @@ template <typename TBigFileSystem>
 static void loadBaseGeneralsAssetsForZH(TBigFileSystem* fileSystem, const AsciiString& zhAssetDirectory)
 {
 	// GeneralsX @feature GitHubCopilot 16/03/2026 Resolve base Generals asset directory for ZH by ENV > INI > default.
-	const char* baseEnvValue = getenv(kBaseGeneralsAssetEnv);
+	const char* baseEnvValue = gx_untag(getenv(kBaseGeneralsAssetEnv));
 	if (baseEnvValue != nullptr && baseEnvValue[0] != '\0') {
 		if (tryLoadBigFiles(fileSystem, AsciiString(baseEnvValue), "env-generals")) {
 			return;
 		}
 	}
 
-	const char* compatibilityBaseEnvValue = getenv("GENERALSX_GENERALS_ASSET_PATH");
+	const char* compatibilityBaseEnvValue = gx_untag(getenv("GENERALSX_GENERALS_ASSET_PATH"));
 	if (compatibilityBaseEnvValue != nullptr && compatibilityBaseEnvValue[0] != '\0') {
 		if (tryLoadBigFiles(fileSystem, AsciiString(compatibilityBaseEnvValue), "env-generals-compat")) {
 			return;
 		}
 	}
 
-	const char* legacyGeneralsEnvValue = getenv("CNC_GENERALS_INSTALLPATH");
+	const char* legacyGeneralsEnvValue = gx_untag(getenv("CNC_GENERALS_INSTALLPATH"));
 	if (legacyGeneralsEnvValue != nullptr && legacyGeneralsEnvValue[0] != '\0') {
 		if (tryLoadBigFiles(fileSystem, AsciiString(legacyGeneralsEnvValue), "legacy-env-generals")) {
 			return;

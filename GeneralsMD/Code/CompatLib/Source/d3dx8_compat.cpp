@@ -294,8 +294,14 @@ D3DXFilterTexture(
 				// Copy the data
 				D3DXLoadSurfaceFromSurface(mipsurf, NULL, NULL, topsurf, NULL, NULL, Filter, 0);
 
-				// Release the surface
-				mipsurf->Release();
+				// GX-bugfix: освобождаем ПРЕДЫДУЩИЙ topsurf и переносим ссылку mipsurf
+				// вперёд. В оригинале освобождался mipsurf, а topsurf=mipsurf оставлял
+				// topsurf без ссылки; на последней итерации финальный topsurf->Release()
+				// освобождал ПОСЛЕДНИЙ mip-surface ВТОРОЙ раз (GetSurfaceLevel дал +1,
+				// а Release было два) → m_ref=0 → delete, хотя surface ещё в m_levels
+				// текстуры → dangling → use-after-free в GXTexture::~GXTexture (порча
+				// кучи вокруг текстур/поверхностей при загрузке карты/перезагрузке).
+				topsurf->Release();
 				topsurf = mipsurf;
 
 				Level++;

@@ -43,6 +43,7 @@ typedef void* HKEY;  // Stub type for Linux (unused but needed for compilation)
 #include <stdlib.h>  // getenv
 #include <sys/stat.h> // stat
 #include <unistd.h>  // getcwd
+#include "Common/gx_asan_untag.h"  // GX-ASAN: снять TBI-тег с env-строк перед чтением
 #endif
 
 // GeneralsX @build felipebraz 11/02/2026 Phase 1.5 - Linux port
@@ -113,7 +114,7 @@ static Bool getEnvVar(const char *prefix, const AsciiString& key, AsciiString& v
 		envName[prefixLen + i] = toupper((unsigned char)keyStr[i]);
 	envName[prefixLen + strlen(keyStr)] = '\0';
 
-	const char* envValue = getenv(envName);
+	const char* envValue = gx_untag(getenv(envName));
 	if (envValue && envValue[0] != '\0')
 	{
 		val = envValue;
@@ -217,9 +218,9 @@ static Bool tryAutoDetectLanguage(AsciiString& val)
 	};
 
 	const char* searchRoots[] = {
-		getenv("CNC_GENERALS_ZH_PATH"),
-		getenv("CNC_GENERALS_PATH"),
-		getenv("CNC_ZH_INSTALLPATH"),
+		gx_untag(getenv("CNC_GENERALS_ZH_PATH")),
+		gx_untag(getenv("CNC_GENERALS_PATH")),
+		gx_untag(getenv("CNC_ZH_INSTALLPATH")),
 		nullptr
 	};
 
