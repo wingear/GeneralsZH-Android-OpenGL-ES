@@ -71,6 +71,10 @@ Real s_shortcutLeft = -1.0f;     ///< left edge of the placed shortcut bar, -1 u
 Real s_leftPanelRight = 0.0f;    ///< right edge of the radar panel
 Real s_gap = 0.0f;
 GameWindow *s_cancelButton = nullptr;   ///< ButtonLarge, reused as "cancel the pending action"
+GameWindow *s_boxButton = nullptr;      ///< ButtonMedium, reused as the selection box button
+Bool s_boxLatched = FALSE;              ///< tapped: the next one-finger drag draws a box
+Bool s_boxHeld = FALSE;                 ///< held down: drags draw boxes while it is held
+Bool s_boxActive = FALSE;               ///< a selection box is being drawn, by any gesture
 
 Bool isWindow( GameWindow *win, const char *name )
 {
@@ -203,6 +207,37 @@ void drawCancelButton( GameWindow *window, WinInstanceData *instData )
 	TheDisplay->drawLine( x + w - inset, y + inset, x + inset, y + h - inset, thickness, red );
 }
 
+// The selection box button: a dashed rectangle, lit while the box mode is armed
+// or a box is being drawn (whatever gesture started it)
+void drawBoxButton( GameWindow *window, WinInstanceData *instData )
+{
+	Int x, y, w, h;
+	window->winGetScreenPosition( &x, &y );
+	window->winGetSize( &w, &h );
+
+	const Bool armed = s_boxLatched || s_boxHeld || s_boxActive;
+	TheDisplay->drawFillRect( x, y, w, h, armed ? GameMakeColor( 20, 70, 30, 220 ) : GameMakeColor( 12, 16, 20, 200 ) );
+	TheDisplay->drawOpenRect( x, y, w, h, 2.0f, armed ? GameMakeColor( 120, 230, 120, 255 ) : GameMakeColor( 110, 130, 150, 220 ) );
+
+	// dashed square, the look of the drag box
+	const Int inset = std::min( w, h ) / 4;
+	const Real thickness = std::max( 2.0f, std::min( w, h ) / 16.0f );
+	const Color line = armed ? GameMakeColor( 160, 255, 160, 255 ) : GameMakeColor( 230, 230, 230, 255 );
+	const Int x0 = x + inset, y0 = y + inset, x1 = x + w - inset, y1 = y + h - inset;
+	const Int dashes = 4;
+	for( Int i = 0; i < dashes; ++i )
+	{
+		const Int ax = x0 + ( x1 - x0 ) * ( 2 * i ) / ( 2 * dashes - 1 );
+		const Int bx = x0 + ( x1 - x0 ) * ( 2 * i + 1 ) / ( 2 * dashes - 1 );
+		const Int ay = y0 + ( y1 - y0 ) * ( 2 * i ) / ( 2 * dashes - 1 );
+		const Int by = y0 + ( y1 - y0 ) * ( 2 * i + 1 ) / ( 2 * dashes - 1 );
+		TheDisplay->drawLine( ax, y0, bx, y0, thickness, line );
+		TheDisplay->drawLine( ax, y1, bx, y1, thickness, line );
+		TheDisplay->drawLine( x0, ay, x0, by, thickness, line );
+		TheDisplay->drawLine( x1, ay, x1, by, thickness, line );
+	}
+}
+
 void placeChildren( GameWindow *parent, const Box &parentAbs, BoxMap &target )
 {
 	for( GameWindow *child = parent->winGetChild(); child; child = child->winGetNext() )
@@ -245,6 +280,10 @@ void capture( GameWindow *master )
 	s_haveShortcutAnchor = FALSE;
 	s_shortcutLeft = -1.0f;
 	s_cancelButton = nullptr;
+	s_boxButton = nullptr;
+	s_boxLatched = FALSE;
+	s_boxHeld = FALSE;
+	s_boxActive = FALSE;
 	if( !master || !TheDisplay )
 		return;
 
@@ -481,6 +520,19 @@ void apply( GameWindow *master )
 		win->winSetTooltipFunc( nullptr );   // the "lower the bar" tooltip no longer applies
 		win->winHide( TRUE );
 		s_cancelButton = win;
+
+		// the selection box button (the unused stock ButtonMedium), right above the
+		// cancel button; the touch layer drives it (boxButtonContains / setBoxSelect*),
+		// so it never sees clicks itself
+		if( GameWindow *box = findWindow( "ControlBar.wnd:ButtonMedium" ) )
+		{
+			Box b = { t.x, t.y - gap - side, side, side };
+			target[ box ] = b;
+			box->winSetDrawFunc( drawBoxButton );
+			box->winSetTooltipFunc( nullptr );
+			box->winHide( FALSE );
+			s_boxButton = box;
+		}
 	}
 
 	// --- apply: the master window covers the whole screen so every block is inside
@@ -595,6 +647,22 @@ void update()
 	if( s_cancelButton->winIsHidden() == show )
 		s_cancelButton->winHide( !show );
 }
+
+Bool boxButtonContains( Int x, Int y )
+{
+	if( !s_boxButton || !s_master || !isEnabled() || s_master->winIsHidden() || s_boxButton->winIsHidden() )
+		return FALSE;
+	Int bx, by, bw, bh;
+	s_boxButton->winGetScreenPosition( &bx, &by );
+	s_boxButton->winGetSize( &bw, &bh );
+	return x >= bx && x < bx + bw && y >= by && y < by + bh;
+}
+
+void setBoxSelectLatched( Bool latched ) { s_boxLatched = latched; }
+Bool isBoxSelectLatched() { return s_boxLatched; }
+void setBoxSelectHeld( Bool held ) { s_boxHeld = held; }
+void setBoxSelectActive( Bool active ) { s_boxActive = active; }
+Bool isBoxSelectArmed() { return s_boxLatched || s_boxHeld; }
 
 void drawPanels()
 {

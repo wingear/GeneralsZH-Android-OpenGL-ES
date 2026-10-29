@@ -51,6 +51,7 @@
 #include "GameClient/View.h"
 #include "GameClient/Display.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/ControlBarMobileLayout.h"
 #include "GameLogic/GameLogic.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -157,7 +158,10 @@ static bool SDLCALL iosLifecycleWatcher(void *userdata, SDL_Event *event)
 //   двойной тап (юниты)    -> двойной LMB-клик (все юниты типа на экране)
 //   двойной тап (земля)    -> RMB-клик = сброс выделения
 //   двойной тап + drag/hold-> LMB-рамка выделения (первый клик НЕ шлётся)
-//   1 finger long-press    -> правый клик, если палец неподвижен
+//   1 finger long-press    -> по миру: рамка выделения от точки касания (тянуть);
+//                             по интерфейсу: правый клик (снять юнит с очереди)
+//   кнопка «рамка»         -> тап: следующий свайп рисует рамку; удержание:
+//                             свайпы другим пальцем рисуют рамки, пока держишь
 //   2 fingers drag         -> панорама; pinch -> зум 1:1 (setZoom)
 //   режим постройки: палец1 позиционирует здание, второй палец = поворот
 //                    к нему (LMB-якорь + drag), отпуск = поставить
@@ -195,6 +199,10 @@ struct TouchState {
 	float heightStart = 0.0f, distStart = 0.0f;
 	// последняя позиция пальца2 (PLACE_ROTATE)
 	float last2X = 0.0f, last2Y = 0.0f;
+	// палец на кнопке «рамка» (ControlBarMobileLayout) — вне автомата жестов
+	SDL_FingerID boxFinger = 0;
+	Uint64 boxDownTicks = 0;
+	bool boxUsed = false;   // пока кнопку держали, рамку уже рисовали
 };
 
 TouchState s_touch;
@@ -208,6 +216,8 @@ TouchState s_touch;
 #endif
 
 const Uint64 LONG_PRESS_MS = 600;
+const Uint64 BOX_HOLD_MS = 400;        // палец неподвижен над миром = рамка от этой точки
+const Uint64 BOX_BUTTON_TAP_MS = 400;  // короче — тап по кнопке «рамка» (фиксация режима)
 const Uint64 DOUBLE_TAP_MS = 350;      // окно второго тапа
 const Uint64 SELECT_HOLD_MS = 250;     // удержание второго тапа = рамка
 const float DOUBLE_TAP_RADIUS_PX = 64.0f;
@@ -253,6 +263,16 @@ bool gxPointOverUI(float px, float py, int winW, int winH)
 			return true;
 	}
 	return false;
+}
+
+// Палец на кнопке «рамка» мобильной панели (оконные пиксели → пиксели игры).
+bool gxPointOverBoxButton(float px, float py, int winW, int winH)
+{
+	if (TheDisplay == nullptr || winW <= 0 || winH <= 0)
+		return false;
+	const Int gx = (Int)(px * (float)TheDisplay->getWidth() / (float)winW);
+	const Int gy = (Int)(py * (float)TheDisplay->getHeight() / (float)winH);
+	return ControlBarMobileLayout::boxButtonContains(gx, gy);
 }
 
 // Панорама «точка мира остаётся под пальцем»: обе позиции пальца проецируются
@@ -331,12 +351,43 @@ void beginPan2(int winW, int winH)
 	s_touch.phase = TouchState::PAN2;
 }
 
+// Начать рамку выделения от точки (LMB зажат, дальше — движение пальца).
+void beginSelectionBox(SDL3Mouse *mouse, SDL_Window *window, float x, float y)
+{
+	sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, x, y);
+	sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_DOWN, x, y, SDL_BUTTON_LEFT);
+	s_touch.phase = TouchState::SELECTING;
+}
+
 void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &event)
 {
 	int winW = 0, winH = 0;
 	SDL_GetWindowSize(window, &winW, &winH);
 	const float px = event.tfinger.x * (float)winW;
 	const float py = event.tfinger.y * (float)winH;
+
+	// Кнопка «рамка»: её палец не участвует в жестах и кликов не шлёт.
+	// Тап фиксирует режим на одну рамку; удержание держит режим, пока другой
+	// палец рисует рамки.
+	if (event.type == SDL_EVENT_FINGER_DOWN && s_touch.boxFinger == 0 &&
+	    gxPointOverBoxButton(px, py, winW, winH)) {
+		s_touch.boxFinger = event.tfinger.fingerID;
+		s_touch.boxDownTicks = SDL_GetTicks();
+		s_touch.boxUsed = false;
+		ControlBarMobileLayout::setBoxSelectHeld(TRUE);
+		return;
+	}
+	if (s_touch.boxFinger != 0 && event.tfinger.fingerID == s_touch.boxFinger) {
+		if (event.type == SDL_EVENT_FINGER_UP || event.type == SDL_EVENT_FINGER_CANCELED) {
+			const bool tap = event.type == SDL_EVENT_FINGER_UP && !s_touch.boxUsed &&
+				(SDL_GetTicks() - s_touch.boxDownTicks) < BOX_BUTTON_TAP_MS;
+			if (tap)
+				ControlBarMobileLayout::setBoxSelectLatched(!ControlBarMobileLayout::isBoxSelectLatched());
+			ControlBarMobileLayout::setBoxSelectHeld(FALSE);
+			s_touch.boxFinger = 0;
+		}
+		return;
+	}
 
 	switch (event.type) {
 	case SDL_EVENT_FINGER_DOWN:
@@ -359,6 +410,13 @@ void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &eve
 			if (doubleTap) {
 				s_touch.phase = TouchState::SELECT_PENDING;   // дабл или рамка — решаем дальше
 				s_touch.lastTapUpTicks = 0;   // тройной тап не зацикливает жест
+				break;
+			}
+			// Режим «рамка» (кнопка у карты): касание мира сразу начинает рамку.
+			if (ControlBarMobileLayout::isBoxSelectArmed() && gxWorldPanAllowed() &&
+			    !gxPlacementActive() && !gxPointOverUI(px, py, winW, winH)) {
+				beginSelectionBox(mouse, window, px, py);
+				s_touch.boxUsed = true;
 				break;
 			}
 			// Defer all BUTTON output: a finger landing could become a tap, a
@@ -533,8 +591,11 @@ void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &eve
 				}
 				break;
 			case TouchState::UI_DRAG:
+				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_UP, px, py, SDL_BUTTON_LEFT);
+				break;
 			case TouchState::SELECTING:
 				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_UP, px, py, SDL_BUTTON_LEFT);
+				ControlBarMobileLayout::setBoxSelectLatched(FALSE);   // режим по тапу — на одну рамку
 				break;
 			case TouchState::PLACE_MOVE:
 				// Отпуск пальца в режиме постройки = поставить здание здесь.
@@ -596,8 +657,19 @@ void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &eve
 void updateTouchLongPress(SDL3Mouse *mouse, SDL_Window *window)
 {
 	const Uint64 now = SDL_GetTicks();
+	int winW = 0, winH = 0;
+	SDL_GetWindowSize(window, &winW, &winH);
 
-	if (s_touch.phase == TouchState::PENDING && (now - s_touch.downTicks) >= LONG_PRESS_MS) {
+	// Кнопка «рамка» светится, пока рамку рисуют любым жестом.
+	ControlBarMobileLayout::setBoxSelectActive(s_touch.phase == TouchState::SELECTING);
+
+	if (s_touch.phase == TouchState::PENDING && (now - s_touch.downTicks) >= BOX_HOLD_MS &&
+	    gxWorldPanAllowed() && !gxPlacementActive() &&
+	    !gxPointOverUI(s_touch.downX, s_touch.downY, winW, winH)) {
+		// Палец неподвижно держат над миром — рамка от точки касания (тянуть).
+		beginSelectionBox(mouse, window, s_touch.downX, s_touch.downY);
+	}
+	else if (s_touch.phase == TouchState::PENDING && (now - s_touch.downTicks) >= LONG_PRESS_MS) {
 		// No LMB was sent yet (deferred), so this is a pure right-click.
 		sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, s_touch.downX, s_touch.downY);
 		sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_DOWN,

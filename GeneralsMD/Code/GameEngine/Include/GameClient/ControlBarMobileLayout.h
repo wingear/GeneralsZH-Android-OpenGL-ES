@@ -37,7 +37,8 @@
 // rally point is set with the flag button), and the stock "lower the bar" button
 // becomes a cancel button (a red cross) doing what a right click does on PC:
 // cancel the pending action (special power target, building placement, ...) or,
-// with none pending, deselect.
+// with none pending, deselect. A selection box button next to the radar turns
+// one-finger drags into selection boxes (see the touch layer in SDL3GameEngine).
 //
 // Enabled on Android; GX_UI_LAYOUT=classic (uilayout.txt) restores the
 // original bar.
@@ -75,6 +76,16 @@ namespace ControlBarMobileLayout
 
 	/// per frame: show the cancel button only while there is something to cancel or deselect
 	void update();
+
+	// --- selection box button (above the cancel button). The touch layer
+	//     owns its gestures: a tap latches the box mode for the next one-finger drag,
+	//     holding it keeps the mode on while another finger draws boxes.
+	Bool boxButtonContains( Int x, Int y );   ///< x, y in game pixels
+	void setBoxSelectLatched( Bool latched );
+	Bool isBoxSelectLatched();
+	void setBoxSelectHeld( Bool held );
+	void setBoxSelectActive( Bool active );   ///< a box is being drawn (lights the button)
+	Bool isBoxSelectArmed();                  ///< latched or held
 
 	/// draw the panels behind the blocks (replaces the scheme background art)
 	void drawPanels();
