@@ -1410,6 +1410,7 @@ void ControlBar::update()
 	updateRadarAttackGlow();
 	if(m_controlBarSchemeManager)
 		m_controlBarSchemeManager->update();
+	ControlBarMobileLayout::update();
 
 	// Update our video manager
 	if( m_videoManager )

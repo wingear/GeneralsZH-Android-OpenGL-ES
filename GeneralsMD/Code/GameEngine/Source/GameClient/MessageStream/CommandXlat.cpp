@@ -63,6 +63,7 @@
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/Shell.h"
 #include "GameClient/ControlBar.h"
+#include "GameClient/ControlBarMobileLayout.h"
 #include "GameClient/SelectionInfo.h"
 #include "GameClient/SelectionXlat.h"
 
@@ -1548,6 +1549,23 @@ GameMessage::Type CommandTranslator::evaluateForceAttack( Drawable *draw, const 
 	* command would be if clicked
 	* NOTE: draw can be null, in which case we give a hint for the location */
 // ------------------------------------------------------------------------------------------------
+// ------------------------------------------------------------------------------------------------
+/** True when something is selected and every selected object is a structure */
+// ------------------------------------------------------------------------------------------------
+static Bool areAllSelectedObjectsStructures()
+{
+	const DrawableList *selected = TheInGameUI->getAllSelectedDrawables();
+	if( selected->empty() )
+		return FALSE;
+	for( DrawableList::const_iterator it = selected->begin(); it != selected->end(); ++it )
+	{
+		const Object *obj = (*it) ? (*it)->getObject() : nullptr;
+		if( !obj || !obj->isKindOf( KINDOF_STRUCTURE ) )
+			return FALSE;
+	}
+	return TRUE;
+}
+
 GameMessage::Type CommandTranslator::evaluateContextCommand( Drawable *draw,
 																														 const Coord3D *pos,
 																														 CommandEvaluateType type )
@@ -2332,6 +2350,14 @@ GameMessage::Type CommandTranslator::evaluateContextCommand( Drawable *draw,
 
 		}
 #endif
+		// ********************************************************************************************
+		// touch: a tap on empty ground with only buildings selected just deselects them;
+		// the rally point is set with the flag command button instead
+		else if ( !draw && ControlBarMobileLayout::isEnabled() && areAllSelectedObjectsStructures() )
+		{
+			if( type == DO_COMMAND )
+				TheInGameUI->deselectAllDrawables();
+		}
 		// ********************************************************************************************
 		else if ( !draw && TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_SET_RALLY_POINT, nullptr, InGameUI::SELECTION_ALL, FALSE ))
 		{

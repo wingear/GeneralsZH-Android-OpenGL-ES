@@ -32,6 +32,13 @@
 // The faction background art (one 800x191 image) cannot follow such a layout,
 // so it is replaced by plain panels behind each block.
 //
+// The same switch also turns on touch-specific command tweaks: a tap on empty
+// ground deselects a selected building instead of setting its rally point (the
+// rally point is set with the flag button), and the stock "lower the bar" button
+// becomes a cancel button (a red cross) doing what a right click does on PC:
+// cancel the pending action (special power target, building placement, ...) or,
+// with none pending, deselect.
+//
 // Enabled on Android; GX_UI_LAYOUT=classic (uilayout.txt) restores the
 // original bar.
 ///////////////////////////////////////////////////////////////////////////////
@@ -58,6 +65,16 @@ namespace ControlBarMobileLayout
 
 	/// put the build tooltip (ControlBarPopupDescription.wnd) next to the button it describes
 	void placeBuildTooltip( GameWindow *tooltip, GameWindow *anchor );
+
+	/// true while there is a pending action a right click would cancel on PC
+	Bool hasPendingAction();
+
+	/// cancel the pending action (GUI command, building placement, attack-move mode),
+	/// or deselect everything when there is none
+	void cancelPendingAction();
+
+	/// per frame: show the cancel button only while there is something to cancel or deselect
+	void update();
 
 	/// draw the panels behind the blocks (replaces the scheme background art)
 	void drawPanels();

@@ -30,6 +30,8 @@
 #include "GameClient/Gadget.h"
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameWindowManager.h"
+#include "GameClient/InGameUI.h"
+#include "GameClient/WinInstanceData.h"
 
 #include <algorithm>
 #include <cmath>
@@ -68,6 +70,7 @@ Bool s_haveShortcutAnchor = FALSE;
 Real s_shortcutLeft = -1.0f;     ///< left edge of the placed shortcut bar, -1 until there is one
 Real s_leftPanelRight = 0.0f;    ///< right edge of the radar panel
 Real s_gap = 0.0f;
+GameWindow *s_cancelButton = nullptr;   ///< ButtonLarge, reused as "cancel the pending action"
 
 Bool isWindow( GameWindow *win, const char *name )
 {
@@ -181,6 +184,25 @@ Int toInt( Real v )
 	return (Int)std::floor( v + 0.5f );
 }
 
+// The cancel button: a red cross on a dark panel, brighter while pressed
+void drawCancelButton( GameWindow *window, WinInstanceData *instData )
+{
+	Int x, y, w, h;
+	window->winGetScreenPosition( &x, &y );
+	window->winGetSize( &w, &h );
+
+	const Bool pressed = BitIsSet( instData->getState(), WIN_STATE_SELECTED );
+	const Bool hilited = BitIsSet( instData->getState(), WIN_STATE_HILITED );
+	TheDisplay->drawFillRect( x, y, w, h, pressed ? GameMakeColor( 90, 20, 20, 220 ) : GameMakeColor( 12, 16, 20, 200 ) );
+	TheDisplay->drawOpenRect( x, y, w, h, 2.0f, hilited ? GameMakeColor( 230, 90, 90, 255 ) : GameMakeColor( 110, 130, 150, 220 ) );
+
+	const Int inset = std::min( w, h ) / 4;
+	const Real thickness = std::max( 3.0f, std::min( w, h ) / 9.0f );
+	const Color red = GameMakeColor( 230, 40, 40, 255 );
+	TheDisplay->drawLine( x + inset, y + inset, x + w - inset, y + h - inset, thickness, red );
+	TheDisplay->drawLine( x + w - inset, y + inset, x + inset, y + h - inset, thickness, red );
+}
+
 void placeChildren( GameWindow *parent, const Box &parentAbs, BoxMap &target )
 {
 	for( GameWindow *child = parent->winGetChild(); child; child = child->winGetNext() )
@@ -222,6 +244,7 @@ void capture( GameWindow *master )
 	s_panels.clear();
 	s_haveShortcutAnchor = FALSE;
 	s_shortcutLeft = -1.0f;
+	s_cancelButton = nullptr;
 	if( !master || !TheDisplay )
 		return;
 
@@ -445,10 +468,20 @@ void apply( GameWindow *master )
 			s_panels.push_back( target[ blockers[ i ] ] );
 	}
 
-	// the bar always stays up: the "lower the bar" toggle would push the full-screen
-	// master window off the screen
+	// the "lower the bar" toggle would push the full-screen master window off the
+	// screen; the button becomes the cancel button instead (a red cross), bottom-left
+	// of the unit info block, shown only while there is something to cancel (update())
 	if( GameWindow *win = findWindow( "ControlBar.wnd:ButtonLarge" ) )
+	{
+		const Real infoLeft = rightBlocker ? target[ rightBlocker ].x : W - ( WND_W - WND_RIGHT_BLOCK_START ) * s;
+		const Real side = bh * 1.5f;
+		Box t = { infoLeft - gap - side, H - gap - side, side, side };
+		target[ win ] = t;
+		win->winSetDrawFunc( drawCancelButton );
+		win->winSetTooltipFunc( nullptr );   // the "lower the bar" tooltip no longer applies
 		win->winHide( TRUE );
+		s_cancelButton = win;
+	}
 
 	// --- apply: the master window covers the whole screen so every block is inside
 	//     it for hit testing; it is SEE_THRU and lets world clicks through
@@ -512,7 +545,9 @@ void placeBuildTooltip( GameWindow *tooltip, GameWindow *anchor )
 	if( ax + aw / 2 > TheDisplay->getWidth() / 2 )
 	{
 		const Real right = s_shortcutLeft >= 0.0f ? std::min( s_shortcutLeft, s_shortcutRight ) : s_shortcutRight;
-		x = toInt( right ) - gap - w;
+		// never on top of the anchor itself (buttons of the info block sit left of the
+		// column line): the finger would end up over the tooltip and it would flicker
+		x = std::min( toInt( right ), ax ) - gap - w;
 	}
 	else
 	{
@@ -521,6 +556,44 @@ void placeBuildTooltip( GameWindow *tooltip, GameWindow *anchor )
 	Int y = ay + ah / 2 - h / 2;
 	y = std::max( gap, std::min( y, (Int)TheDisplay->getHeight() - gap - h ) );
 	tooltip->winSetPosition( x, y );
+}
+
+Bool hasPendingAction()
+{
+	return TheInGameUI && ( TheInGameUI->getGUICommand() != nullptr
+		|| TheInGameUI->getPendingPlaceSourceObjectID() != INVALID_ID
+		|| TheInGameUI->isInAttackMoveToMode() );
+}
+
+void cancelPendingAction()
+{
+	if( !TheInGameUI )
+		return;
+	// what a right click does on PC (SelectionTranslator): cancel the pending action,
+	// or deselect when there is none
+	if( TheInGameUI->getGUICommand() )
+	{
+		TheInGameUI->setGUICommand( nullptr );
+	}
+	else if( TheInGameUI->getPendingPlaceSourceObjectID() != INVALID_ID )
+	{
+		TheInGameUI->placeBuildAvailable( nullptr, nullptr );
+		TheInGameUI->setPreventLeftClickDeselectionInAlternateMouseModeForOneClick( FALSE );
+	}
+	else if( !TheInGameUI->isInAttackMoveToMode() )
+	{
+		TheInGameUI->deselectAllDrawables();
+	}
+	TheInGameUI->clearAttackMoveToMode();
+}
+
+void update()
+{
+	if( !s_cancelButton || !isEnabled() || !TheInGameUI )
+		return;
+	const Bool show = hasPendingAction() || TheInGameUI->getSelectCount() > 0;
+	if( s_cancelButton->winIsHidden() == show )
+		s_cancelButton->winHide( !show );
 }
 
 void drawPanels()

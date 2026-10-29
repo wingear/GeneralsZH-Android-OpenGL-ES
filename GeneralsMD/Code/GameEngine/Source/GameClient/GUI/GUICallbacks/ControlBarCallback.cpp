@@ -51,6 +51,7 @@
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/LanguageFilter.h"
 #include "GameClient/CommandXlat.h"
+#include "GameClient/ControlBarMobileLayout.h"
 
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/ScriptEngine.h"
@@ -428,7 +429,11 @@ WindowMsgHandledType ControlBarSystem( GameWindow *window, UnsignedInt msg,
 
 			else if( controlID == buttonLargeID)
 			{
-				TheControlBar->toggleControlBarStage();
+				// the mobile layout reuses this button as "cancel the pending action"
+				if( ControlBarMobileLayout::isEnabled() )
+					ControlBarMobileLayout::cancelPendingAction();
+				else
+					TheControlBar->toggleControlBarStage();
 			}
 			else if( controlID == buttonOptions)
 			{
