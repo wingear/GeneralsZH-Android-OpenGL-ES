@@ -76,6 +76,9 @@ Bool s_boxLatched = FALSE;              ///< tapped: the next one-finger drag dr
 Bool s_boxHeld = FALSE;                 ///< held down: drags draw boxes while it is held
 Bool s_boxActive = FALSE;               ///< a selection box is being drawn, by any gesture
 
+GameWindow *s_expWindow = nullptr;      ///< GeneralsExpPoints.wnd:GenExpParent (general's promotions)
+BoxMap s_expBox;                        ///< its stock geometry in WND space
+
 Bool isWindow( GameWindow *win, const char *name )
 {
 	return win->winGetWindowId() == (Int)TheNameKeyGenerator->nameToKey( name );
@@ -284,6 +287,8 @@ void capture( GameWindow *master )
 	s_boxLatched = FALSE;
 	s_boxHeld = FALSE;
 	s_boxActive = FALSE;
+	s_expWindow = nullptr;
+	s_expBox.clear();
 	if( !master || !TheDisplay )
 		return;
 
@@ -304,6 +309,26 @@ void apply( GameWindow *master )
 	const Real H = (Real)TheDisplay->getHeight();
 	const Real s = H / WND_H;                              // one scale for both axes
 	const Real gap = std::max( 2.0f, std::floor( 4.0f * s ) );
+
+	// ControlBarScheme::init() has just put these at the rectangles of the faction
+	// scheme INI, which can differ from the WND ones (the general button is 80x31 to
+	// fit its image, 57x42 in the WND): take their stock geometry from there
+	const char *schemePlaced[] = {
+		"ControlBar.wnd:PopupCommunicator",
+		"ControlBar.wnd:ExpBarForeground",
+		"ControlBar.wnd:ButtonIdleWorker",
+		"ControlBar.wnd:ButtonOptions",
+		"ControlBar.wnd:ButtonPlaceBeacon",
+		"ControlBar.wnd:MoneyDisplay",
+		"ControlBar.wnd:PowerWindow",
+		"ControlBar.wnd:ButtonGeneral",
+		"ControlBar.wnd:WinUAttack",
+	};
+	for( size_t i = 0; i < sizeof( schemePlaced ) / sizeof( schemePlaced[ 0 ] ); ++i )
+	{
+		if( GameWindow *win = findWindow( schemePlaced[ i ] ) )
+			s_wndBox[ win ] = wndBoxFromScreen( win, W / WND_W, H / WND_H );
+	}
 
 	BoxMap target;
 
@@ -535,6 +560,34 @@ void apply( GameWindow *master )
 		}
 	}
 
+	// --- the general's promotions window (its own layout): same shape, uniform
+	//     scale, centred at the top like the stock one
+	if( GameWindow *exp = TheWindowManager->winGetWindowFromId( nullptr, TheNameKeyGenerator->nameToKey( "GeneralsExpPoints.wnd:GenExpParent" ) ) )
+	{
+		if( exp != s_expWindow )
+		{
+			// first sight of this window: the scheme has sized it to its background
+			// image, the children are still at their WND places
+			s_expWindow = exp;
+			s_expBox.clear();
+			s_expBox[ exp ] = wndBoxFromScreen( exp, W / WND_W, H / WND_H );
+			captureTree( exp->winGetChild(), W / WND_W, H / WND_H, s_expBox );
+		}
+		const Box &eb = s_expBox[ exp ];
+		const Real ew = eb.w * s, eh = eb.h * s;
+		const Real ex = ( W - ew ) * 0.5f, ey = eb.y * s;
+		BoxMap expTarget;
+		for( BoxMap::iterator it = s_expBox.begin(); it != s_expBox.end(); ++it )
+		{
+			const Box &b = it->second;
+			Box t = { ex + ( b.x - eb.x ) * s, ey + ( b.y - eb.y ) * s, b.w * s, b.h * s };
+			expTarget[ it->first ] = t;
+		}
+		exp->winSetPosition( toInt( ex ), toInt( ey ) );
+		exp->winSetSize( toInt( ew ), toInt( eh ) );
+		placeChildren( exp, expTarget[ exp ], expTarget );
+	}
+
 	// --- apply: the master window covers the whole screen so every block is inside
 	//     it for hit testing; it is SEE_THRU and lets world clicks through
 	Box masterBox = { 0.0f, 0.0f, W, H };
@@ -590,9 +643,29 @@ void placeBuildTooltip( GameWindow *tooltip, GameWindow *anchor )
 	anchor->winGetScreenPosition( &ax, &ay );
 	anchor->winGetSize( &aw, &ah );
 
+	const Int gap = toInt( s_gap );
+	Int y = ay + ah / 2 - h / 2;
+	y = std::max( gap, std::min( y, (Int)TheDisplay->getHeight() - gap - h ) );
+
+	// a button of a separate layout (general's promotions, power shortcuts): beside
+	// that whole window, so the tooltip never covers its other buttons
+	GameWindow *top = anchor;
+	while( top->winGetParent() )
+		top = top->winGetParent();
+	if( top != s_master )
+	{
+		Int tx, ty, tw, th;
+		top->winGetScreenPosition( &tx, &ty );
+		top->winGetSize( &tw, &th );
+		Int x = tx - gap - w;
+		if( x < gap )
+			x = tx + tw + gap;
+		tooltip->winSetPosition( x, y );
+		return;
+	}
+
 	// beside the block the anchor belongs to: left of the column (and of the
 	// shortcut bar hanging off it) or right of the radar panel
-	const Int gap = toInt( s_gap );
 	Int x;
 	if( ax + aw / 2 > TheDisplay->getWidth() / 2 )
 	{
@@ -605,8 +678,6 @@ void placeBuildTooltip( GameWindow *tooltip, GameWindow *anchor )
 	{
 		x = toInt( s_leftPanelRight ) + gap;
 	}
-	Int y = ay + ah / 2 - h / 2;
-	y = std::max( gap, std::min( y, (Int)TheDisplay->getHeight() - gap - h ) );
 	tooltip->winSetPosition( x, y );
 }
 

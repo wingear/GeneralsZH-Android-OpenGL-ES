@@ -29,6 +29,7 @@
 //   * command buttons                  - 2x7 column on the right edge above it,
 //                                        the small buttons on top
 //   * general's power shortcuts        - left of the command column
+//   * general's promotions window      - same shape, uniform scale, top centre
 // The faction background art (one 800x191 image) cannot follow such a layout,
 // so it is replaced by plain panels behind each block.
 //
