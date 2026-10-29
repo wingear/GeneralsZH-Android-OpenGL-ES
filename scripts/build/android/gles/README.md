@@ -7,6 +7,7 @@ for the full walkthrough.
 | Script | Purpose |
 |--------|---------|
 | `config.sh` | shared configuration; every path is an overridable environment variable |
+| `build-ffmpeg.sh` | minimal static FFmpeg for audio/video decoding (wav/mp3/bink); run once before `build-engine.sh` |
 | `build-engine.sh` | CMake configure + first build |
 | `rebuild.sh` | incremental rebuild, stages `libmain.so` / `libd3d8_gles.so` |
 | `package-apk.sh` | repackage a base APK with the built libraries, debuggable + fullscreen theme, sign |

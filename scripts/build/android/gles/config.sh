@@ -11,6 +11,8 @@
 #   KEYSTORE_PASS / KEY_ALIAS / KEY_PASS          (default: android / androiddebugkey / android)
 #   BASE_APK          upstream APK to repackage   (default: $GENERALS_OUT/GeneralsZH-base.apk)
 #   PKG               application id              (default: me.generalsx.zh)
+#   FFMPEG_PREFIX     minimal Android FFmpeg      (default: $GENERALS_SRC/build/ffmpeg-android,
+#                                                  produced by build-ffmpeg.sh; without it audio is silent)
 #
 # GENERALS_DEPS: the CMake project fetches SDL3, OpenAL, FreeType, GLM, GameSpy
 # and LZHL with FetchContent. Point GENERALS_DEPS at a directory holding
@@ -30,6 +32,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${KEY_PASS:=android}"
 : "${BASE_APK:=$GENERALS_OUT/GeneralsZH-base.apk}"
 : "${PKG:=me.generalsx.zh}"
+: "${FFMPEG_PREFIX:=$GENERALS_SRC/build/ffmpeg-android}"
 : "${JOBS:=$(nproc 2>/dev/null || echo 4)}"
 
 mkdir -p "$GENERALS_OUT"

@@ -43,6 +43,9 @@ echo "=== GXFullscreen theme ==="
 # black band on top. shortEdges lays the window out under the cutout (API 27+);
 # the translucent bar flags force edge-to-edge layout (SDL hides the bars anyway
 # via immersive mode). On Android 15+ this is already the default behaviour.
+# A base APK produced by this script already carries the style; adding it twice
+# makes aapt2 fail with "duplicate value for resource 'style/GXFullscreen'".
+grep -q 'name="GXFullscreen"' "$WORK/res/values/styles.xml" || \
 sed -i 's#</resources>#    <style name="GXFullscreen" parent="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">\n        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>\n        <item name="android:windowTranslucentStatus">true</item>\n        <item name="android:windowTranslucentNavigation">true</item>\n    </style>\n</resources>#' "$WORK/res/values/styles.xml"
 sed -i 's#android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"#android:theme="@style/GXFullscreen"#g' "$WORK/AndroidManifest.xml"
 grep -q 'GXFullscreen' "$WORK/AndroidManifest.xml" && grep -q 'GXFullscreen' "$WORK/res/values/styles.xml" \
@@ -55,6 +58,7 @@ cp -f "$GENERALS_OUT/libd3d8_gles.so" "$WORK/lib/arm64-v8a/libd3d8_gles.so"
 echo "=== rebuild ==="
 rm -f "$GENERALS_OUT"/GeneralsZH-gles-{unsigned,aligned}.apk "$OUT"
 java -jar "$APKTOOL" b "$WORK" -o "$GENERALS_OUT/GeneralsZH-gles-unsigned.apk" --use-aapt2 2>&1 | tail -4
+[ "${PIPESTATUS[0]}" = "0" ] || { echo "ERROR: apktool build failed"; exit 1; }
 
 # apktool preserves Stored only for files that were already in the source APK;
 # NEW .so files get deflated and installation fails with

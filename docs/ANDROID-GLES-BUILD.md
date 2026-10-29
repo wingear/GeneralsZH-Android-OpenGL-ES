@@ -33,6 +33,7 @@ slower.
 export ANDROID_NDK_HOME=/opt/android-ndk-r27b
 export BASE_APK=/path/to/GeneralsZH-upstream.apk
 
+scripts/build/android/gles/build-ffmpeg.sh   # minimal static FFmpeg (once; without it audio is silent)
 scripts/build/android/gles/build-engine.sh   # configure + build (first time)
 scripts/build/android/gles/rebuild.sh        # incremental afterwards (~15 s)
 scripts/build/android/gles/package-apk.sh    # signed, debuggable APK
