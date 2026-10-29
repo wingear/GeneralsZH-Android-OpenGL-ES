@@ -244,7 +244,15 @@ bool gxPointOverUI(float px, float py, int winW, int winH)
 		return true;   // GUI ещё не готов — ведём себя консервативно (как UI)
 	const Int gx = (Int)(px * (float)TheDisplay->getWidth() / (float)winW);
 	const Int gy = (Int)(py * (float)TheDisplay->getHeight() / (float)winH);
-	return TheWindowManager->getWindowUnderCursor(gx, gy) != nullptr;
+	// Прозрачные (SEE_THRU) окна пропускают клики в мир: точка — UI, только если
+	// у найденного окна есть непрозрачный предок. Иначе полноэкранный родитель
+	// мобильной панели (ControlBarMobileLayout) съел бы пан и установку построек.
+	for (GameWindow *win = TheWindowManager->getWindowUnderCursor(gx, gy); win; win = win->winGetParent())
+	{
+		if (!BitIsSet(win->winGetStatus(), WIN_STATUS_SEE_THRU))
+			return true;
+	}
+	return false;
 }
 
 // Панорама «точка мира остаётся под пальцем»: обе позиции пальца проецируются

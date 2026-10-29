@@ -1,0 +1,64 @@
+/*
+**	Command & Conquer Generals Zero Hour(tm)
+**	Copyright 2025 Electronic Arts Inc.
+**
+**	This program is free software: you can redistribute it and/or modify
+**	it under the terms of the GNU General Public License as published by
+**	the Free Software Foundation, either version 3 of the License, or
+**	(at your option) any later version.
+**
+**	This program is distributed in the hope that it will be useful,
+**	but WITHOUT ANY WARRANTY; without even the implied warranty of
+**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**	GNU General Public License for more details.
+**
+**	You should have received a copy of the GNU General Public License
+**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+// FILE: ControlBarMobileLayout.h /////////////////////////////////////////////
+// Touch-screen layout of the in-game control bar.
+//
+// ControlBar.wnd is authored for 800x600 and the window manager scales X and Y
+// independently, so on a 20:9 phone the whole bar is stretched ~1.7x sideways.
+// This layout re-places the bar's windows with one uniform scale (screen
+// height / 600) and anchors each block to its own screen edge:
+//   * radar (LeftHUD)                  - bottom-left corner, money above it and
+//                                        the power bar standing up to its right
+//   * unit info / build queue / exp    - bottom-right corner
+//   * command buttons                  - 2x7 column on the right edge above it,
+//                                        the small buttons on top
+//   * general's power shortcuts        - left of the command column
+// The faction background art (one 800x191 image) cannot follow such a layout,
+// so it is replaced by plain panels behind each block.
+//
+// Enabled on Android; GX_UI_LAYOUT=classic (uilayout.txt) restores the
+// original bar.
+///////////////////////////////////////////////////////////////////////////////
+
+#pragma once
+
+class GameWindow;
+
+namespace ControlBarMobileLayout
+{
+	/// true when the mobile layout replaces the stock control bar layout
+	Bool isEnabled();
+
+	/// remember the stock geometry of a freshly created control bar window tree;
+	/// call while ControlBar.wnd is still at its WND positions
+	void capture( GameWindow *master );
+
+	/// re-place the control bar windows under 'master' (ControlBar.wnd:ControlBarParent);
+	/// safe to call repeatedly, e.g. after every control bar scheme change
+	void apply( GameWindow *master );
+
+	/// hang the general's power shortcut bar (its own layout) next to the command column
+	void applySpecialPowerShortcut( GameWindow *parent );
+
+	/// put the build tooltip (ControlBarPopupDescription.wnd) next to the button it describes
+	void placeBuildTooltip( GameWindow *tooltip, GameWindow *anchor );
+
+	/// draw the panels behind the blocks (replaces the scheme background art)
+	void drawPanels();
+}

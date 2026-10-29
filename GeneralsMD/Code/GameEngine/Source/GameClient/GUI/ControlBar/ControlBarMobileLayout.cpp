@@ -1,0 +1,546 @@
+/*
+**	Command & Conquer Generals Zero Hour(tm)
+**	Copyright 2025 Electronic Arts Inc.
+**
+**	This program is free software: you can redistribute it and/or modify
+**	it under the terms of the GNU General Public License as published by
+**	the Free Software Foundation, either version 3 of the License, or
+**	(at your option) any later version.
+**
+**	This program is distributed in the hope that it will be useful,
+**	but WITHOUT ANY WARRANTY; without even the implied warranty of
+**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**	GNU General Public License for more details.
+**
+**	You should have received a copy of the GNU General Public License
+**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+// FILE: ControlBarMobileLayout.cpp ///////////////////////////////////////////
+// Touch-screen layout of the in-game control bar, see ControlBarMobileLayout.h
+///////////////////////////////////////////////////////////////////////////////
+
+#include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+
+#include "GameClient/ControlBarMobileLayout.h"
+
+#include "Common/NameKeyGenerator.h"
+#include "GameClient/ControlBar.h"
+#include "GameClient/Display.h"
+#include "GameClient/Gadget.h"
+#include "GameClient/GameWindow.h"
+#include "GameClient/GameWindowManager.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <vector>
+
+namespace
+{
+
+// ControlBar.wnd authoring resolution (its CREATIONRESOLUTION)
+const Real WND_W = 800.0f;
+const Real WND_H = 600.0f;
+
+// WND x ranges of the stock bar: radar block on the left, unit info on the right
+const Real WND_LEFT_BLOCK_END = 187.0f;
+const Real WND_RIGHT_BLOCK_START = 614.0f;
+
+struct Box
+{
+	Real x, y, w, h;
+};
+
+typedef std::map<GameWindow *, Box> BoxMap;
+
+GameWindow *s_master = nullptr;
+BoxMap s_wndBox;              ///< every window of the bar, absolute rect in WND (800x600) space
+std::vector<Box> s_panels;    ///< panels drawn behind the blocks, relative to the master window
+
+// bottom-right corner the general's power shortcut bar hangs from (left of the command column)
+Real s_shortcutRight = 0.0f;
+Real s_shortcutBottom = 0.0f;
+Bool s_haveShortcutAnchor = FALSE;
+Real s_shortcutLeft = -1.0f;     ///< left edge of the placed shortcut bar, -1 until there is one
+Real s_leftPanelRight = 0.0f;    ///< right edge of the radar panel
+Real s_gap = 0.0f;
+
+Bool isWindow( GameWindow *win, const char *name )
+{
+	return win->winGetWindowId() == (Int)TheNameKeyGenerator->nameToKey( name );
+}
+
+GameWindow *findWindow( const char *name )
+{
+	for( BoxMap::iterator it = s_wndBox.begin(); it != s_wndBox.end(); ++it )
+	{
+		if( isWindow( it->first, name ) )
+			return it->first;
+	}
+	return nullptr;
+}
+
+Box wndBoxOf( GameWindow *win, Real w, Real h )
+{
+	if( win )
+		return s_wndBox[ win ];
+	Box b = { 0.0f, 0.0f, w, h };
+	return b;
+}
+
+Real centerX( const Box &b ) { return b.x + b.w * 0.5f; }
+Real centerY( const Box &b ) { return b.y + b.h * 0.5f; }
+
+Bool contains( const Box &b, Real x, Real y )
+{
+	return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
+}
+
+Box wndBoxFromScreen( GameWindow *win, Real sx, Real sy )
+{
+	Int x, y, w, h;
+	win->winGetScreenPosition( &x, &y );
+	win->winGetSize( &w, &h );
+	Box b = { x / sx, y / sy, w / sx, h / sy };
+	return b;
+}
+
+void captureTree( GameWindow *win, Real sx, Real sy, BoxMap &out )
+{
+	for( ; win; win = win->winGetNext() )
+	{
+		out[ win ] = wndBoxFromScreen( win, sx, sy );
+		captureTree( win->winGetChild(), sx, sy, out );
+	}
+}
+
+// Lay the children of a horizontal context panel (under construction, OCL timer,
+// beacon, observer info) out top to bottom inside the narrow command column.
+// A child whose centre lies inside an earlier sibling (a label drawn over a
+// progress bar) keeps its placement relative to that sibling.
+void stackChildren( GameWindow *panel, const Box &area, Real scale, Real gap, BoxMap &target )
+{
+	std::vector<GameWindow *> kids;
+	for( GameWindow *child = panel->winGetChild(); child; child = child->winGetNext() )
+		kids.push_back( child );
+
+	std::sort( kids.begin(), kids.end(), []( GameWindow *a, GameWindow *b )
+	{
+		const Box &ba = s_wndBox[ a ];
+		const Box &bb = s_wndBox[ b ];
+		return ba.y != bb.y ? ba.y < bb.y : ba.x < bb.x;
+	} );
+
+	const Real maxW = area.w - 2.0f * gap;
+	Real cursor = area.y + gap;
+	for( size_t i = 0; i < kids.size(); ++i )
+	{
+		const Box &b = s_wndBox[ kids[ i ] ];
+
+		GameWindow *host = nullptr;
+		for( size_t j = 0; j < i && !host; ++j )
+		{
+			if( contains( s_wndBox[ kids[ j ] ], centerX( b ), centerY( b ) ) )
+				host = kids[ j ];
+		}
+		if( host )
+		{
+			const Box &hb = s_wndBox[ host ];
+			const Box &ht = target[ host ];
+			const Real kx = ht.w / hb.w;
+			const Real ky = ht.h / hb.h;
+			Box t = { ht.x + ( b.x - hb.x ) * kx, ht.y + ( b.y - hb.y ) * ky, b.w * kx, b.h * ky };
+			target[ kids[ i ] ] = t;
+			continue;
+		}
+
+		Real w = b.w * scale;
+		Real h = b.h * scale;
+		if( kids[ i ]->winGetStyle() & ( GWS_STATIC_TEXT | GWS_ENTRY_FIELD | GWS_PROGRESS_BAR ) )
+		{
+			// text keeps its font size, so give it the full width instead of shrinking it
+			w = maxW;
+		}
+		else if( w > maxW )
+		{
+			h *= maxW / w;
+			w = maxW;
+		}
+		Box t = { area.x + ( area.w - w ) * 0.5f, cursor, w, h };
+		target[ kids[ i ] ] = t;
+		cursor += h + gap;
+	}
+}
+
+Int toInt( Real v )
+{
+	return (Int)std::floor( v + 0.5f );
+}
+
+void placeChildren( GameWindow *parent, const Box &parentAbs, BoxMap &target )
+{
+	for( GameWindow *child = parent->winGetChild(); child; child = child->winGetNext() )
+	{
+		BoxMap::iterator it = target.find( child );
+		if( it == target.end() )
+			continue;
+		const Box &t = it->second;
+		child->winSetPosition( toInt( t.x - parentAbs.x ), toInt( t.y - parentAbs.y ) );
+		child->winSetSize( toInt( t.w ), toInt( t.h ) );
+		placeChildren( child, t, target );
+	}
+}
+
+}  // namespace
+
+namespace ControlBarMobileLayout
+{
+
+Bool isEnabled()
+{
+#if defined(__ANDROID__)
+	static Int enabled = -1;
+	if( enabled < 0 )
+	{
+		const char *mode = getenv( "GX_UI_LAYOUT" );
+		enabled = ( mode && strcmp( mode, "classic" ) == 0 ) ? 0 : 1;
+	}
+	return enabled != 0;
+#else
+	return FALSE;
+#endif
+}
+
+void capture( GameWindow *master )
+{
+	s_master = master;
+	s_wndBox.clear();
+	s_panels.clear();
+	s_haveShortcutAnchor = FALSE;
+	s_shortcutLeft = -1.0f;
+	if( !master || !TheDisplay )
+		return;
+
+	const Real sx = TheDisplay->getWidth() / WND_W;
+	const Real sy = TheDisplay->getHeight() / WND_H;
+	s_wndBox[ master ] = wndBoxFromScreen( master, sx, sy );
+	captureTree( master->winGetChild(), sx, sy, s_wndBox );
+}
+
+void apply( GameWindow *master )
+{
+	if( !master || !isEnabled() || !TheDisplay )
+		return;
+	if( master != s_master || s_wndBox.empty() )
+		capture( master );
+
+	const Real W = (Real)TheDisplay->getWidth();
+	const Real H = (Real)TheDisplay->getHeight();
+	const Real s = H / WND_H;                              // one scale for both axes
+	const Real gap = std::max( 2.0f, std::floor( 4.0f * s ) );
+
+	BoxMap target;
+
+	// --- default: every window keeps the stock layout shape, uniformly scaled and
+	//     anchored to the bottom corner of its block
+	Real rightTop = H;
+	for( BoxMap::iterator it = s_wndBox.begin(); it != s_wndBox.end(); ++it )
+	{
+		const Box &b = it->second;
+		Box t;
+		if( b.w < WND_W * 0.5f && centerX( b ) < WND_LEFT_BLOCK_END )
+		{
+			Box l = { b.x * s, H - ( WND_H - b.y ) * s, b.w * s, b.h * s };
+			t = l;
+		}
+		else if( b.w < WND_W * 0.5f && centerX( b ) >= WND_RIGHT_BLOCK_START )
+		{
+			Box r = { W - ( WND_W - b.x ) * s, H - ( WND_H - b.y ) * s, b.w * s, b.h * s };
+			t = r;
+			if( !BitIsSet( it->first->winGetStatus(), WIN_STATUS_HIDDEN ) )
+				rightTop = std::min( rightTop, t.y );
+		}
+		else
+		{
+			Box u = { b.x * W / WND_W, b.y * H / WND_H, b.w * W / WND_W, b.h * H / WND_H };
+			t = u;
+		}
+		target[ it->first ] = t;
+	}
+
+	// the markers anchor the scheme art and the build tooltip: keep them where they were
+	const char *markers[] = { "ControlBar.wnd:BackgroundMarker", "ControlBar.wnd:ForegroundMarker", "ControlBar.wnd:OnTopDraw" };
+	for( size_t i = 0; i < sizeof( markers ) / sizeof( markers[ 0 ] ); ++i )
+	{
+		if( GameWindow *win = findWindow( markers[ i ] ) )
+		{
+			const Box &b = s_wndBox[ win ];
+			Box u = { b.x * W / WND_W, b.y * H / WND_H, b.w * W / WND_W, b.h * H / WND_H };
+			target[ win ] = u;
+		}
+	}
+
+	// --- the three unnamed input blockers (left, centre, right) become the panels
+	//     behind the blocks
+	const char *namedBlockers[] = {
+		"ControlBar.wnd:CenterBackground",
+		"ControlBar.wnd:GeneralsExp",
+		"ControlBar.wnd:ExpBarForeground",
+		"ControlBar.wnd:RightHUD",
+		"ControlBar.wnd:PowerWindow",
+	};
+	GameWindow *leftBlocker = nullptr;
+	GameWindow *centreBlocker = nullptr;
+	GameWindow *rightBlocker = nullptr;
+	for( BoxMap::iterator it = s_wndBox.begin(); it != s_wndBox.end(); ++it )
+	{
+		GameWindow *win = it->first;
+		if( win->winGetParent() != master || win->winGetInputFunc() != GameWinBlockInput )
+			continue;
+		Bool named = FALSE;
+		for( size_t i = 0; i < sizeof( namedBlockers ) / sizeof( namedBlockers[ 0 ] ) && !named; ++i )
+			named = isWindow( win, namedBlockers[ i ] );
+		if( named )
+			continue;
+		if( it->second.w >= WND_W * 0.5f )
+			centreBlocker = win;
+		else if( centerX( it->second ) < WND_LEFT_BLOCK_END )
+			leftBlocker = win;
+		else
+			rightBlocker = win;
+	}
+
+	// --- command column on the right edge, above the unit info block, with the
+	//     small buttons (options / idle worker / beacon / chat) on top
+	GameWindow *smallButtons[] = {
+		findWindow( "ControlBar.wnd:ButtonOptions" ),
+		findWindow( "ControlBar.wnd:ButtonIdleWorker" ),
+		findWindow( "ControlBar.wnd:ButtonPlaceBeacon" ),
+		findWindow( "ControlBar.wnd:PopupCommunicator" ),
+	};
+	const Int numSmall = sizeof( smallButtons ) / sizeof( smallButtons[ 0 ] );
+
+	std::vector<GameWindow *> commands;
+	for( Int i = 1; i <= MAX_COMMANDS_PER_SET; ++i )
+	{
+		char name[ 64 ];
+		snprintf( name, sizeof( name ), "ControlBar.wnd:ButtonCommand%02d", i );
+		if( GameWindow *win = findWindow( name ) )
+			commands.push_back( win );
+	}
+	const Int rows = std::max( 1, (Int)( commands.size() + 1 ) / 2 );
+
+	const Box smallB = wndBoxOf( smallButtons[ 0 ], 31.0f, 23.0f );
+	const Box cmdB = commands.empty() ? wndBoxOf( nullptr, 51.0f, 45.0f ) : s_wndBox[ commands[ 0 ] ];
+	const Real smallW = smallB.w * s, smallH = smallB.h * s;
+
+	const Real panelTop = gap;
+	const Real panelBottom = rightTop - gap;
+	const Real stripH = gap + smallH + gap;
+
+	// buttons as large as the free height allows, keeping their WND aspect
+	Real bh = ( panelBottom - panelTop - stripH - ( rows + 1 ) * gap ) / rows;
+	bh = std::min( bh, cmdB.h * s * 1.25f );
+	const Real bw = bh * cmdB.w / cmdB.h;
+	const Real colW = 2.0f * bw + 3.0f * gap;
+	const Real colH = rows * bh + ( rows + 1 ) * gap;
+
+	const Real panelW = std::max( colW, numSmall * smallW + ( numSmall + 1 ) * gap );
+	const Real panelX = W - gap - panelW;
+	const Box panel = { panelX, panelTop, panelW, stripH + colH };
+	const Box column = { panelX + ( panelW - colW ) * 0.5f, panelTop + stripH, colW, colH };
+
+	const Real smallSpacing = ( panelW - numSmall * smallW ) / ( numSmall + 1 );
+	for( Int i = 0; i < numSmall; ++i )
+	{
+		if( !smallButtons[ i ] )
+			continue;
+		Box t = { panelX + smallSpacing + i * ( smallW + smallSpacing ), panelTop + gap, smallW, smallH };
+		target[ smallButtons[ i ] ] = t;
+	}
+
+	// the stock grid is 2 rows x 7 columns with odd buttons on top; transposed it
+	// becomes 7 rows x 2 columns, so each top/bottom pair becomes a left/right pair
+	for( size_t i = 0; i < commands.size(); ++i )
+	{
+		const Int col = (Int)i % 2;
+		const Int row = (Int)i / 2;
+		Box t = { column.x + gap + col * ( bw + gap ), column.y + gap + row * ( bh + gap ), bw, bh };
+		target[ commands[ i ] ] = t;
+	}
+
+	if( GameWindow *win = findWindow( "ControlBar.wnd:CenterBackground" ) )
+		target[ win ] = column;
+	if( GameWindow *win = findWindow( "ControlBar.wnd:CommandWindow" ) )
+		target[ win ] = column;
+
+	const char *contextPanels[] = {
+		"ControlBar.wnd:UnderConstructionWindow",
+		"ControlBar.wnd:OCLTimerWindow",
+		"ControlBar.wnd:BeaconWindow",
+		"ControlBar.wnd:ObserverPlayerInfoWindow",
+		"ControlBar.wnd:ObserverPlayerListWindow",
+	};
+	for( size_t i = 0; i < sizeof( contextPanels ) / sizeof( contextPanels[ 0 ] ); ++i )
+	{
+		if( GameWindow *win = findWindow( contextPanels[ i ] ) )
+		{
+			target[ win ] = column;
+			stackChildren( win, column, s, gap, target );
+		}
+	}
+
+	if( centreBlocker )
+		target[ centreBlocker ] = panel;
+
+	// the general's power shortcuts stand just left of the column (applySpecialPowerShortcut)
+	s_shortcutRight = panelX - gap;
+	s_shortcutBottom = panel.y + panel.h;
+	s_haveShortcutAnchor = TRUE;
+
+	// --- money above the radar, the power bar standing up to the right of it
+	GameWindow *leftHUD = findWindow( "ControlBar.wnd:LeftHUD" );
+	GameWindow *money = findWindow( "ControlBar.wnd:MoneyDisplay" );
+	GameWindow *power = findWindow( "ControlBar.wnd:PowerWindow" );
+	GameWindow *underAttack = findWindow( "ControlBar.wnd:WinUAttack" );
+	if( leftBlocker && leftHUD )
+	{
+		Box &leftPanel = target[ leftBlocker ];
+		const Box &hud = target[ leftHUD ];
+		const Real hudRight = hud.x + hud.w;
+		if( power )
+		{
+			const Real powerW = std::max( 4.0f, s_wndBox[ power ].h * s );
+			const Real right = std::max( leftPanel.x + leftPanel.w, hudRight + 2.0f * gap + powerW );
+			leftPanel.w = right - leftPanel.x;
+			Box t = { hudRight + ( right - hudRight - powerW ) * 0.5f, hud.y, powerW, hud.h };
+			target[ power ] = t;
+		}
+		if( money )
+		{
+			const Box &mb = s_wndBox[ money ];
+			const Real moneyW = mb.w * s, moneyH = mb.h * s;
+			Real top = leftPanel.y;
+			if( underAttack )
+				top = std::min( top, target[ underAttack ].y );
+			Box t = { leftPanel.x + ( leftPanel.w - moneyW ) * 0.5f, top - gap - moneyH, moneyW, moneyH };
+			target[ money ] = t;
+			const Real panelTopY = t.y - gap;
+			leftPanel.h += leftPanel.y - panelTopY;
+			leftPanel.y = panelTopY;
+		}
+		s_leftPanelRight = leftPanel.x + leftPanel.w;
+	}
+	s_gap = gap;
+
+	s_panels.clear();
+	GameWindow *blockers[] = { leftBlocker, centreBlocker, rightBlocker };
+	for( size_t i = 0; i < sizeof( blockers ) / sizeof( blockers[ 0 ] ); ++i )
+	{
+		if( blockers[ i ] )
+			s_panels.push_back( target[ blockers[ i ] ] );
+	}
+
+	// the bar always stays up: the "lower the bar" toggle would push the full-screen
+	// master window off the screen
+	if( GameWindow *win = findWindow( "ControlBar.wnd:ButtonLarge" ) )
+		win->winHide( TRUE );
+
+	// --- apply: the master window covers the whole screen so every block is inside
+	//     it for hit testing; it is SEE_THRU and lets world clicks through
+	Box masterBox = { 0.0f, 0.0f, W, H };
+	master->winSetPosition( 0, 0 );
+	master->winSetSize( toInt( W ), toInt( H ) );
+	placeChildren( master, masterBox, target );
+	if( TheControlBar )
+		TheControlBar->setDefaultControlBarPosition( 0, 0 );
+}
+
+void applySpecialPowerShortcut( GameWindow *parent )
+{
+	if( !parent || !isEnabled() || !TheDisplay || !s_haveShortcutAnchor )
+		return;
+
+	// the bar is a separate layout (GenPowersShortcutBar*.wnd) on the right screen
+	// edge; keep its shape, scale it uniformly and hang it next to the column
+	const Real W = (Real)TheDisplay->getWidth();
+	const Real H = (Real)TheDisplay->getHeight();
+	const Real sx = W / WND_W;
+	const Real sy = H / WND_H;
+	const Real s = H / WND_H;
+
+	BoxMap wndBox;
+	wndBox[ parent ] = wndBoxFromScreen( parent, sx, sy );
+	captureTree( parent->winGetChild(), sx, sy, wndBox );
+
+	const Box &pb = wndBox[ parent ];
+	const Real anchorX = pb.x + pb.w;
+	const Real anchorY = pb.y + pb.h;
+	BoxMap target;
+	for( BoxMap::iterator it = wndBox.begin(); it != wndBox.end(); ++it )
+	{
+		const Box &b = it->second;
+		Box t = { s_shortcutRight - ( anchorX - b.x ) * s, s_shortcutBottom - ( anchorY - b.y ) * s, b.w * s, b.h * s };
+		target[ it->first ] = t;
+	}
+
+	const Box &pt = target[ parent ];
+	parent->winSetPosition( toInt( pt.x ), toInt( pt.y ) );
+	parent->winSetSize( toInt( pt.w ), toInt( pt.h ) );
+	placeChildren( parent, pt, target );
+	s_shortcutLeft = pt.x;
+}
+
+void placeBuildTooltip( GameWindow *tooltip, GameWindow *anchor )
+{
+	if( !tooltip || !anchor || !isEnabled() || !TheDisplay || !s_haveShortcutAnchor )
+		return;
+
+	Int w, h, ax, ay, aw, ah;
+	tooltip->winGetSize( &w, &h );
+	anchor->winGetScreenPosition( &ax, &ay );
+	anchor->winGetSize( &aw, &ah );
+
+	// beside the block the anchor belongs to: left of the column (and of the
+	// shortcut bar hanging off it) or right of the radar panel
+	const Int gap = toInt( s_gap );
+	Int x;
+	if( ax + aw / 2 > TheDisplay->getWidth() / 2 )
+	{
+		const Real right = s_shortcutLeft >= 0.0f ? std::min( s_shortcutLeft, s_shortcutRight ) : s_shortcutRight;
+		x = toInt( right ) - gap - w;
+	}
+	else
+	{
+		x = toInt( s_leftPanelRight ) + gap;
+	}
+	Int y = ay + ah / 2 - h / 2;
+	y = std::max( gap, std::min( y, (Int)TheDisplay->getHeight() - gap - h ) );
+	tooltip->winSetPosition( x, y );
+}
+
+void drawPanels()
+{
+	if( !s_master || s_panels.empty() || !TheDisplay )
+		return;
+
+	Int ox, oy;
+	s_master->winGetScreenPosition( &ox, &oy );   // follows the show/hide slide animation
+
+	const Color fill = GameMakeColor( 12, 16, 20, 170 );
+	const Color border = GameMakeColor( 110, 130, 150, 200 );
+	for( size_t i = 0; i < s_panels.size(); ++i )
+	{
+		const Box &p = s_panels[ i ];
+		const Int x = ox + toInt( p.x ), y = oy + toInt( p.y );
+		const Int w = toInt( p.w ), h = toInt( p.h );
+		TheDisplay->drawFillRect( x, y, w, h, fill );
+		TheDisplay->drawOpenRect( x, y, w, h, 1.0f, border );
+	}
+}
+
+}  // namespace ControlBarMobileLayout

@@ -53,6 +53,7 @@
 
 #include "GameClient/Anim2D.h"
 #include "GameClient/ControlBar.h"
+#include "GameClient/ControlBarMobileLayout.h"
 #include "GameClient/DisplayStringManager.h"
 #include "GameClient/Diplomacy.h"
 #include "GameClient/Eva.h"
@@ -3777,7 +3778,7 @@ void InGameUI::postWindowDraw()
 
 	if ( (m_gameTimePointSize > 0) && !TheGameLogic->isInShellGame() && TheGameLogic->isInGame() )
 	{
-		drawGameTime();
+		drawGameTime(hudOffsetX, hudOffsetY);
 	}
 
 	if (m_playerInfoListPointSize > 0 && TheGameLogic->isInGame() && TheControlBar->isObserverControlBarOn())
@@ -6252,7 +6253,7 @@ void InGameUI::drawSystemTime(Int &x, Int &y)
 	}
 }
 
-void InGameUI::drawGameTime()
+void InGameUI::drawGameTime(Int &x, Int &y)
 {
 	Int currentFrame = TheGameLogic->getFrame();
 	Int gameSeconds = (Int) (SECONDS_PER_LOGICFRAME_REAL * currentFrame );
@@ -6268,6 +6269,17 @@ void InGameUI::drawGameTime()
 	UnicodeString gameTimeFrameString;
     gameTimeFrameString.format(L".%2.2d", frame);
     m_gameTimeFrameString->setText(gameTimeFrameString);
+
+	// the mobile control bar column occupies the top-right corner: draw the game timer
+	// inline with the left HUD row, after the system time
+	if (ControlBarMobileLayout::isEnabled() && isAtHudAnchorPos(m_gameTimePosition))
+	{
+		m_gameTimeString->draw(kHudAnchorX + x, kHudAnchorY + y, m_gameTimeColor, m_gameTimeDropColor);
+		x += m_gameTimeString->getWidth();
+		m_gameTimeFrameString->draw(kHudAnchorX + x, kHudAnchorY + y, GameMakeColor(180,180,180,255), m_gameTimeDropColor);
+		x += m_gameTimeFrameString->getWidth() + kHudGapPx;
+		return;
+	}
 
 	// TheSuperHackers @info this implicitly offsets the game timer from the right instead of left of the screen
 	int horizontalTimerOffset = TheDisplay->getWidth() - (Int)m_gameTimePosition.x - m_gameTimeString->getWidth() - m_gameTimeFrameString->getWidth();

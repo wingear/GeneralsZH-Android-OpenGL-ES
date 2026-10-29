@@ -82,6 +82,7 @@
 #include "GameClient/HotKey.h"
 #include "GameClient/GameWindowTransitions.h"
 #include "GameClient/GUICallbacks.h"
+#include "GameClient/ControlBarMobileLayout.h"
 
 #include "GameNetwork/GameInfo.h"
 
@@ -1094,6 +1095,7 @@ void ControlBar::init()
 		id = TheNameKeyGenerator->nameToKey( "ControlBar.wnd:ControlBarParent" );
 		m_contextParent[ CP_MASTER ] = TheWindowManager->winGetWindowFromId( nullptr, id );
 	m_contextParent[ CP_MASTER ]->winGetPosition(&m_defaultControlBarPosition.x, &m_defaultControlBarPosition.y);
+		ControlBarMobileLayout::capture( m_contextParent[ CP_MASTER ] );
 
 		m_scienceLayout = TheWindowManager->winCreateLayout("GeneralsExpPoints.wnd");
 		m_scienceLayout->hide(TRUE);
@@ -3300,6 +3302,7 @@ void ControlBar::initSpecialPowershortcutBar( Player *player)
 		}
 	}
 
+	ControlBarMobileLayout::applySpecialPowerShortcut( m_specialPowerShortcutParent );
 }
 
 void ControlBar::populateSpecialPowerShortcut( Player *player)
@@ -3820,6 +3823,12 @@ void ControlBar::setFullViewportHeight()
 
 void ControlBar::setScaledViewportHeight()
 {
+	// the mobile layout no longer covers the bottom of the screen with the bar
+	if( ControlBarMobileLayout::isEnabled() )
+	{
+		setFullViewportHeight();
+		return;
+	}
 	TheTacticalView->setHeight(TheDisplay->getHeight() * TheGlobalData->m_viewportHeightScale);
 }
 

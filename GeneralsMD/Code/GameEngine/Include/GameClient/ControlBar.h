@@ -709,6 +709,7 @@ public:
 
 	void setFullViewportHeight();
 	void setScaledViewportHeight();
+	void setDefaultControlBarPosition( Int x, Int y ) { m_defaultControlBarPosition.x = x; m_defaultControlBarPosition.y = y; }
 
 	/// set the control bar to the proper scheme based off a player template that's passed in
 	ControlBarSchemeManager *getControlBarSchemeManager() { return m_controlBarSchemeManager; }

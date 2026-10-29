@@ -88,6 +88,7 @@
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/ControlBar.h"
+#include "GameClient/ControlBarMobileLayout.h"
 #include "GameClient/DisplayStringManager.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/OverchargeBehavior.h"
@@ -758,6 +759,7 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 
 		GadgetStaticTextSetText(win, descrip);
 	}
+	ControlBarMobileLayout::placeBuildTooltip( m_buildToolTipLayout->getFirstWindow(), prevWindow );
 	m_buildToolTipLayout->hide(FALSE);
 }
 

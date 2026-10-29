@@ -548,6 +548,24 @@ int main(int argc, char* argv[])
 			__android_log_print(ANDROID_LOG_INFO, "GeneralsX", "renderer = %s", renderer);
 		}
 
+		// Раскладка игровой панели: по умолчанию мобильная (ControlBarMobileLayout);
+		// файл <files>/uilayout.txt с содержимым "classic" возвращает стоковую.
+		{
+			const char *intBase = gx_untag(SDL_GetAndroidInternalStoragePath()); // SDL-owned, НЕ освобождать
+			char layoutCfg[1024]; layoutCfg[0] = 0;
+			if (intBase) snprintf(layoutCfg, sizeof(layoutCfg), "%s/uilayout.txt", intBase);
+			const char *layout = "mobile";
+			FILE *lf = layoutCfg[0] ? fopen(layoutCfg, "r") : nullptr;
+			if (lf) {
+				char buf[16] = {0};
+				if (fgets(buf, sizeof(buf), lf) && strncmp(buf, "classic", 7) == 0)
+					layout = "classic";
+				fclose(lf);
+			}
+			setenv("GX_UI_LAYOUT", layout, 1);
+			__android_log_print(ANDROID_LOG_INFO, "GeneralsX", "ui layout = %s", layout);
+		}
+
 		// GeneralsX @feature android-port 07/07/2026 Extract bundled fonts from
 		// APK assets to the GameData filesystem. Android APK assets are invisible
 		// to fopen()/access(), but the engine's FreeType font locator

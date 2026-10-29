@@ -39,6 +39,7 @@
 #include "GameClient/ControlBar.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/ControlBarScheme.h"
+#include "GameClient/ControlBarMobileLayout.h"
 #include "GameClient/MapUtil.h"
 #include "GameLogic/GameLogic.h"
 
@@ -108,6 +109,41 @@ Real logN(Real value, Real logBase)
 	* etc, but I don't want to spend time on this since it's not a task right now and I'm
 	* sure it will be in the future.  This is just down and dirty to see SOMETHING  (CD) */
 //-------------------------------------------------------------------------------------------------
+// Power bar standing on its end (mobile control bar layout): fills bottom-up and
+// the consumption needle is a horizontal line across it.
+static void drawPowerBarVertical( const Image *centerBar, Int production, Int consumption,
+																	const ICoord2D &pos, const ICoord2D &size )
+{
+	const Real pixelsPerInterval = size.y / TheGlobalData->m_powerBarIntervals;
+	Int range = logN(production, TheGlobalData->m_powerBarBase) * pixelsPerInterval;
+	if( range > size.y )
+		range = size.y;
+
+	if( range > 0 )
+	{
+		IRegion2D reg;
+		reg.lo.x = pos.x;
+		reg.lo.y = pos.y + size.y - range;
+		reg.hi.x = pos.x + size.x;
+		reg.hi.y = pos.y + size.y;
+		TheDisplay->setClipRegion(&reg);
+		const Int step = MAX( 1, centerBar->getImageWidth() );
+		for( Int y = pos.y + size.y; y > reg.lo.y; y -= step )
+			TheWindowManager->winDrawImage( centerBar, pos.x, y - step, pos.x + size.x, y );
+		TheDisplay->enableClipping(FALSE);
+	}
+
+	Real consumptionForNeedle = (consumption == 1) ? 1.5f : INT_TO_REAL(consumption);//Log(1) == 0, but we need to show something for 1 power used.
+	Int needle = logN(consumptionForNeedle, TheGlobalData->m_powerBarBase) * pixelsPerInterval;
+	if( range <= 0 && needle <= 0 )
+		return;
+	needle = MIN( MAX( needle, 0 ), size.y );
+	const Int thickness = MAX( 2, size.x / 4 );
+	Int needleY = pos.y + size.y - needle - thickness / 2;
+	needleY = MIN( MAX( needleY, pos.y ), pos.y + size.y - thickness );
+	TheDisplay->drawFillRect( pos.x - thickness, needleY, size.x + 2 * thickness, thickness, GameMakeColor( 255, 255, 255, 230 ) );
+}
+
 void W3DPowerDraw( GameWindow *window, WinInstanceData *instData )
 {
 	//static const Image *endBarYellow = TheMappedImageCollection->findImageByName("PowerBarYellowEndR");
@@ -163,6 +199,12 @@ void W3DPowerDraw( GameWindow *window, WinInstanceData *instData )
 	//slider = TheMappedImageCollection->findImageByName("PowerBarSlider");
 	if( !slider || !centerBar)
 		return;
+
+	if( size.y > size.x )
+	{
+		drawPowerBarVertical( centerBar, production, consumption, pos, size );
+		return;
+	}
 
 	Int range;
 	range = logN(production, TheGlobalData->m_powerBarBase) * (size.x / TheGlobalData->m_powerBarIntervals);
@@ -621,6 +663,12 @@ void W3DCommandBarTopDraw( GameWindow *window, WinInstanceData *instData )
 
 void W3DCommandBarBackgroundDraw( GameWindow *window, WinInstanceData *instData )
 {
+	// the scheme art is one image laid out for the stock bar; draw plain panels instead
+	if( ControlBarMobileLayout::isEnabled() )
+	{
+		ControlBarMobileLayout::drawPanels();
+		return;
+	}
 
 	ControlBarSchemeManager *man = TheControlBar->getControlBarSchemeManager();
 	if(!man)
@@ -645,6 +693,8 @@ void W3DCommandBarBackgroundDraw( GameWindow *window, WinInstanceData *instData 
 
 void W3DCommandBarForegroundDraw( GameWindow *window, WinInstanceData *instData )
 {
+	if( ControlBarMobileLayout::isEnabled() )
+		return;
 
 	ControlBarSchemeManager *man = TheControlBar->getControlBarSchemeManager();
 	if(!man)

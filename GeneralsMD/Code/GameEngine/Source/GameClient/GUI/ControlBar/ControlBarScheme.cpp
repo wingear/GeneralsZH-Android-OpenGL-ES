@@ -59,6 +59,7 @@
 #include "GameClient/ControlBarScheme.h"
 #include "GameClient/Display.h"
 #include "GameClient/ControlBar.h"
+#include "GameClient/ControlBarMobileLayout.h"
 #include "GameClient/Image.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GadgetPushButton.h"
@@ -662,6 +663,9 @@ void ControlBarScheme::init()
 			win->winSetSize(m_powerPurchaseImage->getImageWidth() * resMultiplier.x, m_powerPurchaseImage->getImageHeight() * resMultiplier.y);
 		}
 	}
+
+	// the scheme has just put its windows back at their stock places
+	ControlBarMobileLayout::apply( TheWindowManager->winGetWindowFromId( nullptr, TheNameKeyGenerator->nameToKey( "ControlBar.wnd:ControlBarParent" ) ) );
 }
 
 //
