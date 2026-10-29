@@ -350,9 +350,12 @@ void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &eve
 
 			// Второе касание рядом вскоре после чистого тапа по миру → жест
 			// двойного тапа (клик первого уже ушёл мгновенно, как на десктопе).
+			// Только по миру: быстрые тапы по кнопке (очередь производства) — это
+			// отдельные клики; жест дал бы ПКМ, а ПКМ по кнопке снимает юнит с очереди.
 			const bool doubleTap = gxWorldPanAllowed() &&
 				(SDL_GetTicks() - s_touch.lastTapUpTicks) <= DOUBLE_TAP_MS &&
-				SDL_fabsf(px - s_touch.lastTapX) + SDL_fabsf(py - s_touch.lastTapY) <= DOUBLE_TAP_RADIUS_PX;
+				SDL_fabsf(px - s_touch.lastTapX) + SDL_fabsf(py - s_touch.lastTapY) <= DOUBLE_TAP_RADIUS_PX &&
+				!gxPointOverUI(px, py, winW, winH);
 			if (doubleTap) {
 				s_touch.phase = TouchState::SELECT_PENDING;   // дабл или рамка — решаем дальше
 				s_touch.lastTapUpTicks = 0;   // тройной тап не зацикливает жест
