@@ -71,20 +71,26 @@ default.
 1. Grab the APK from the [Releases page](../../releases) and install it.
 2. Copy your own game data to
    `Android/data/me.generalsx.zh/files/GameData/` — all `.big` files from your
-   Generals + Zero Hour install, flat in that folder.
+   Generals + Zero Hour install, flat in that folder, plus the Zero Hour
+   `Data/Scripts/` folder (see below).
 3. Launch **Generals ZH**.
 
 ### Where to get the game data
 
-Any legitimate copy works — the port only needs the `.big` archives:
+Any legitimate copy works — the port needs the `.big` archives and the Zero Hour
+skirmish AI scripts:
 
 - **[Steam](https://store.steampowered.com/app/2732960/)** — cheapest and
   easiest, includes the base game and Zero Hour. Files land in
   `…\steamapps\common\Command and Conquer Generals Zero Hour\`
 - EA App / Origin, or any retail install
 
-Copy every `.big` file from that folder. You need roughly **2 GB free** on the
-phone for them.
+Copy every `.big` file from that folder, and its `Data\Scripts\` folder
+(`SkirmishScripts.scb`, `MultiplayerScripts.scb`, `Scripts.ini`) to
+`GameData/Data/Scripts/`. The scripts are loose files, not inside any `.big`:
+without them the skirmish AI never builds anything and shows as *defeated* in
+the communicator. Take them from the Zero Hour folder, not the base Generals one.
+You need roughly **2 GB free** on the phone.
 
 Fonts are bundled and extracted on first launch. If your copy lacks
 `Art/Textures/shadow.tga` and `shadowi.tga` (some repacks drop the base

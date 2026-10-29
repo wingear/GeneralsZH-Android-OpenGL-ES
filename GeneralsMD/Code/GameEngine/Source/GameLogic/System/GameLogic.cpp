@@ -120,6 +120,10 @@
 
 #include <rts/profile.h>
 
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
+
 struct QuitGameException {};
 
 DECLARE_PERF_TIMER(SleepyMaintenance)
@@ -1668,9 +1672,11 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 			}
 			else
 			{
-#ifdef ALLOW_DEBUG_UTILS
-				fprintf(stderr, "[SKIRMISH_DIAG] FAILED to open MultiplayerScripts.scb path='%s'\n", path.str());
+				// a loose file of the install, like SkirmishScripts.scb (see SidesList)
+				fprintf(stderr, "WARNING: %s not found - multiplayer/skirmish game scripts are missing. Copy Data\\Scripts from the Zero Hour install.\n", path.str());
 				fflush(stderr);
+#if defined(__ANDROID__)
+				__android_log_print(ANDROID_LOG_WARN, "GeneralsX", "%s not found - multiplayer/skirmish game scripts are missing. Copy Data/Scripts from the Zero Hour install into GameData.", path.str());
 #endif
 			}
 		}

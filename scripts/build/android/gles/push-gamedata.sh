@@ -14,6 +14,13 @@ GD="${1:-}"
 MODE="${2:-external}"
 [ -n "$GD" ] && [ -d "$GD" ] || { echo "usage: $(basename "$0") /path/to/GameData [external|internal]"; exit 1; }
 
+# The skirmish AI scripts are loose files of the install, easy to leave behind
+# when copying only the .big archives.
+if [ -z "$(find "$GD" -ipath '*/data/scripts/skirmishscripts.scb' -print -quit)" ]; then
+	echo "WARNING: no Data/Scripts/SkirmishScripts.scb in $GD — the skirmish AI will not play."
+	echo "         Copy Data\\Scripts from the Zero Hour install."
+fi
+
 case "$MODE" in
 external)
 	DEST="/sdcard/Android/data/$PKG/files/GameData"

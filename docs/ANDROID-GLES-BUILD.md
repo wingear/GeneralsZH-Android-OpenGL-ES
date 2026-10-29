@@ -53,7 +53,9 @@ scripts/build/android/gles/push-gamedata.sh /path/to/GameData internal   # app-i
 ```
 
 `GameData/` is a flat directory of the `.big` files from your Generals + Zero
-Hour install, optionally plus `Art/Textures/shadow.tga` and `shadowi.tga`.
+Hour install, plus the Zero Hour `Data/Scripts/` folder (loose `.scb` files the
+skirmish AI runs on — not inside any `.big`), optionally plus
+`Art/Textures/shadow.tga` and `shadowi.tga`.
 
 Alternatively, bundle the data into the APK itself so there is nothing to copy:
 

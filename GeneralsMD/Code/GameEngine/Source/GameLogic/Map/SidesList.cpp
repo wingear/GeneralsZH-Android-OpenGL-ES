@@ -54,6 +54,10 @@
 #include "GameLogic/Scripts.h"
 #include "GameLogic/SidesList.h"
 
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
+
 static const Int K_SIDES_DATA_VERSION_1 = 1;
 static const Int K_SIDES_DATA_VERSION_2 = 2;	// includes Team list.
 static const Int K_SIDES_DATA_VERSION_3 = 3;	// includes Team list.
@@ -577,9 +581,13 @@ void SidesList::prepareForMP_or_Skirmish()
 					static_readPlayerNames[i].clear();
 				}
 		} else {
-#ifdef ALLOW_DEBUG_UTILS
-			fprintf(stderr, "[SKIRMISH_DIAG] FAILED to open SkirmishScripts.scb path='%s'\n", path.str());
+			// The install keeps Data\Scripts\*.scb as loose files, not inside a .big:
+			// copying only the archives leaves the skirmish AI without scripts, so it
+			// never builds anything. Say so even in release builds.
+			fprintf(stderr, "WARNING: %s not found - the skirmish AI will not play. Copy Data\\Scripts from the Zero Hour install.\n", path.str());
 			fflush(stderr);
+#if defined(__ANDROID__)
+			__android_log_print(ANDROID_LOG_WARN, "GeneralsX", "%s not found - the skirmish AI will not play. Copy Data/Scripts from the Zero Hour install into GameData.", path.str());
 #endif
 		}
 
