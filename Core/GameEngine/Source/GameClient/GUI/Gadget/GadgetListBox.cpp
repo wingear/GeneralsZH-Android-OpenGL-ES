@@ -69,6 +69,17 @@
 // change it in their OS.
 static UnsignedInt doubleClickTime = GetDoubleClickTime();
 
+#if defined(__ANDROID__)
+// Touch: dragging the rows scrolls the list (not only its slider), the rows
+// follow the finger. A press that was dragged is a scroll, not a click.
+static GameWindow *touchScrollList = nullptr;
+static Int touchScrollStartY = 0;     ///< finger y at the press
+static Int touchScrollStartPos = 0;   ///< list displayPos at the press
+static Bool touchScrollMoved = FALSE;
+
+static void touchScrollTo( GameWindow *window, ListboxData *list, Int mouseY );
+#endif
+
 // PRIVATE TYPES //////////////////////////////////////////////////////////////
 typedef struct _AddMessageStruct
 {
@@ -785,6 +796,14 @@ WindowMsgHandledType GadgetListBoxInput( GameWindow *window, UnsignedInt msg,
 		// ------------------------------------------------------------------------
 		case GWM_LEFT_UP:
 		{
+#if defined(__ANDROID__)
+			if( window == touchScrollList )
+			{
+				touchScrollList = nullptr;
+				if( touchScrollMoved )
+					break;
+			}
+#endif
 			TheWindowManager->winSetFocus( window );
 //			Int mousex = mData1 & 0xFFFF;
 			Int mousey = mData1 >> 16;
@@ -956,6 +975,10 @@ WindowMsgHandledType GadgetListBoxInput( GameWindow *window, UnsignedInt msg,
 		// ------------------------------------------------------------------------
 		case GWM_LEFT_DRAG:
 
+#if defined(__ANDROID__)
+			if( window == touchScrollList )
+				touchScrollTo( window, list, mData1 >> 16 );
+#endif
 			if (BitIsSet( instData->getStyle(), GWS_MOUSE_TRACK ) )
 				TheWindowManager->winSendSystemMsg( window->winGetOwner(),
 																						GGM_LEFT_DRAG,
@@ -965,6 +988,12 @@ WindowMsgHandledType GadgetListBoxInput( GameWindow *window, UnsignedInt msg,
 
 		// ------------------------------------------------------------------------
 		case GWM_LEFT_DOWN:
+#if defined(__ANDROID__)
+			touchScrollList = window;
+			touchScrollStartY = mData1 >> 16;
+			touchScrollStartPos = list->displayPos;
+			touchScrollMoved = FALSE;
+#endif
 			doAudioFeedback(window);
 			// we want to eat the down... so we may receive the up.
 			return MSG_HANDLED;
@@ -978,6 +1007,27 @@ WindowMsgHandledType GadgetListBoxInput( GameWindow *window, UnsignedInt msg,
 	return MSG_HANDLED;
 
 }
+
+#if defined(__ANDROID__)
+// scroll so that the row under the finger at the press stays under it
+static void touchScrollTo( GameWindow *window, ListboxData *list, Int mouseY )
+{
+	const Int dy = mouseY - touchScrollStartY;
+	if( dy == 0 )
+		return;
+	touchScrollMoved = TRUE;
+
+	// the slider's range: the outline does not hold rows
+	const Int maxPos = MAX( 0, list->totalHeight - ( list->displayHeight - TOTAL_OUTLINE_HEIGHT ) + 1 );
+	list->displayPos = MIN( maxPos, MAX( 0, touchScrollStartPos - dy ) );
+	adjustDisplay( window, 0, FALSE );
+	if( list->slider )
+	{
+		const SliderData *sData = (const SliderData *)list->slider->winGetUserData();
+		TheWindowManager->winSendSystemMsg( list->slider, GSM_SET_SLIDER, sData->maxVal - list->displayPos, 0 );
+	}
+}
+#endif
 
 // GadgetListBoxMultiInput ====================================================
 /** Handle input for multiple selection list box */

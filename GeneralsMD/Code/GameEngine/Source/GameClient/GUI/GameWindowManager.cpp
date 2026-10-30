@@ -1000,11 +1000,22 @@ WinInputReturnCode GameWindowManager::winProcessMouseEvent( GameWindowMessage ms
 		else
 		{
 
-			if( m_modalHead && m_modalHead->window )
+			window = nullptr;
+#if defined(__ANDROID__)
+			// An open combo box's list can hang below its parent's rect (the touch
+			// layout makes combo boxes and their rows bigger), where the walk down
+			// from the top windows never reaches it: the tap counted as a click
+			// outside and closed the list. Test the open combo box first.
+			if( m_loneWindow && !m_loneWindow->winIsHidden() &&
+					m_loneWindow->winPointInWindow( mousePos->x, mousePos->y ) )
+				window = m_loneWindow->winPointInChild( mousePos->x, mousePos->y );
+#endif
+
+			if( window == nullptr && m_modalHead && m_modalHead->window )
 			{
 				window = m_modalHead->window->winPointInChild( mousePos->x, mousePos->y );
 			}
-			else
+			else if( window == nullptr )
 			{
 				// search for top-level window which contains pointer
 				window = findWindowUnderMouse(toolTipWindow, mousePos, WIN_STATUS_ABOVE, WIN_STATUS_HIDDEN);
