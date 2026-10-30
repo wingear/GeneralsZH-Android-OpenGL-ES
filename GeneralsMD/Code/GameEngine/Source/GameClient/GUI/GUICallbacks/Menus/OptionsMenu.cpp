@@ -1307,9 +1307,7 @@ static void layoutOptionsMenuForTouch()
 		++slot;
 	}
 
-	// --- the tabs, left of the frame and touching it
-	Int videoX, videoY;
-	video->winGetScreenPosition( &videoX, &videoY );
+	// --- the tabs, left of the frame and touching it, from its top edge down
 	const Int tabW = (Int)( tabColumn * optionsScale );
 	const Int tabH = (Int)( 48.0f * sy * optionsScale );
 	const Int tabGap = (Int)( 6.0f * sy * optionsScale );
@@ -1342,7 +1340,7 @@ static void layoutOptionsMenuForTouch()
 			tab->winSetSystemFunc( OptionsMenuSystem );
 			tab->winSetDrawFunc( drawOptionsTab );
 		}
-		setOptionsScreenRect( tab, newLeft, videoY + g * ( tabH + tabGap ), tabW, tabH );
+		setOptionsScreenRect( tab, newLeft, optionsOrigin.y + g * ( tabH + tabGap ), tabW, tabH );
 	}
 
 	showOptionsTab( optionsActiveTab );
