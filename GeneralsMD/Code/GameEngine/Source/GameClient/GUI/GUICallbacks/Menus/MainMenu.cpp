@@ -221,6 +221,9 @@ static Bool launchChallengeMenu = FALSE;
 static Bool dontAllowTransitions = FALSE;
 
 static void showMainMenuButtons();
+#if defined(__ANDROID__)
+static void layoutMainMenuForTouch();
+#endif
 
 const Int /*TIME_OUT = 15,*/ CORNER = 10;
 void AcceptResolution();
@@ -707,6 +710,10 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 		parentMainMenu->winHide(TRUE);
 		gxMenuRevealDelay = 5;
 	}
+
+#if defined(__ANDROID__)
+	layoutMainMenuForTouch();
+#endif
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1068,6 +1075,147 @@ void MainMenuUpdate( WindowLayout *layout, void *userData )
 //		winVidManager->update();
 
 }
+
+#if defined(__ANDROID__)
+//-------------------------------------------------------------------------------------------------
+/** Touch: make the menu buttons as tall as the screen allows. The longest drop-down
+  * (6 buttons) reaches down to the shell frame (MainMenuRuler, its bottom line is at
+  * y ~558 of 600); the shorter ones use the same button height.
+  * Everything is computed from the screen size, so calling it again is harmless. */
+//-------------------------------------------------------------------------------------------------
+static GameWindow *findMainMenuWindow( const char *name )
+{
+	AsciiString fullName;
+	fullName.format( "MainMenu.wnd:%s", name );
+	return TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( fullName ) );
+}
+
+static void setScreenRect( GameWindow *win, Int x, Int y, Int w, Int h )
+{
+	Int px = 0, py = 0;
+	if( GameWindow *parent = win->winGetParent() )
+		parent->winGetScreenPosition( &px, &py );
+	win->winSetPosition( x - px, y - py );
+	win->winSetSize( w, h );
+}
+
+static void layoutMainMenuForTouch()
+{
+	if( !parentMainMenu || !TheDisplay )
+		return;
+
+	struct DropDownLayout
+	{
+		const char *border;
+		const char *map;
+		const char *buttons[ 6 ];   // top to bottom, nullptr-terminated when shorter
+	};
+	static const DropDownLayout dropDowns[] =
+	{
+		{ "MapBorder2", "EarthMap2", { "ButtonSinglePlayer", "ButtonMultiplayer", "ButtonLoadReplay", "ButtonOptions", "ButtonCredits", "ButtonExit" } },
+		{ "MapBorder",  "EarthMap",  { "ButtonUSA", "ButtonGLA", "ButtonChina", "ButtonChallenge", "ButtonSkirmish", "ButtonSingleBack" } },
+		{ "MapBorder1", "EarthMap1", { "ButtonOnline", "ButtonNetwork", "ButtonMultiBack", nullptr } },
+		{ "MapBorder3", "EarthMap3", { "ButtonLoadGame", "ButtonReplay", "ButtonLoadReplayBack", nullptr } },
+		{ "MapBorder4", "EarthMap4", { "ButtonEasy", "ButtonMedium", "ButtonHard", "ButtonDiffBack", nullptr } },
+	};
+	const Int MAX_BUTTONS = 6;
+
+	// stock WND geometry (800x600): drop-downs start at y 108, the first button at
+	// y 116, buttons are 4 apart and the frame ends 8 below the last one
+	const Real screenH = (Real)TheDisplay->getHeight();
+	const Real sy = screenH / 600.0f;
+	const Real panelTop = 108.0f * sy;
+	const Real firstTop = 116.0f * sy;
+	const Real gap = 4.0f * sy;
+	const Real pad = 8.0f * sy;
+	const Real panelBottomMax = 552.0f * sy;   // just above the shell frame line
+	const Real pitch = ( panelBottomMax - pad - firstTop + gap ) / MAX_BUTTONS;
+	const Real buttonH = pitch - gap;
+
+	for( size_t d = 0; d < sizeof( dropDowns ) / sizeof( dropDowns[ 0 ] ); ++d )
+	{
+		GameWindow *border = findMainMenuWindow( dropDowns[ d ].border );
+		GameWindow *map = findMainMenuWindow( dropDowns[ d ].map );
+		if( !border || !map )
+			continue;
+
+		Int count = 0;
+		while( count < MAX_BUTTONS && dropDowns[ d ].buttons[ count ] )
+			++count;
+		const Real panelBottom = firstTop + count * pitch - gap + pad;
+
+		Int x, y, w, h;
+		border->winGetScreenPosition( &x, &y );
+		border->winGetSize( &w, &h );
+		setScreenRect( border, x, (Int)panelTop, w, (Int)( panelBottom - panelTop ) );
+		map->winGetScreenPosition( &x, &y );
+		map->winGetSize( &w, &h );
+		setScreenRect( map, x, (Int)panelTop, w, (Int)( panelBottom - pad - panelTop ) );
+
+		for( Int i = 0; i < count; ++i )
+		{
+			GameWindow *button = findMainMenuWindow( dropDowns[ d ].buttons[ i ] );
+			if( !button )
+				continue;
+			button->winGetScreenPosition( &x, &y );
+			button->winGetSize( &w, &h );
+			setScreenRect( button, x, (Int)( firstTop + i * pitch ), w, (Int)buttonH );
+		}
+	}
+
+	// the "recent save" / "load game" pair beside each campaign button follows its row
+	static const char *campaignRows[][ 3 ] =
+	{
+		{ "ButtonUSA",   "ButtonUSARecentSave",   "ButtonUSALoadGame" },
+		{ "ButtonGLA",   "ButtonGLARecentSave",   "ButtonGLALoadGame" },
+		{ "ButtonChina", "ButtonChinaRecentSave", "ButtonChinaLoadGame" },
+	};
+	for( size_t r = 0; r < sizeof( campaignRows ) / sizeof( campaignRows[ 0 ] ); ++r )
+	{
+		GameWindow *row = findMainMenuWindow( campaignRows[ r ][ 0 ] );
+		if( !row )
+			continue;
+		Int rx, ry, rw, rh;
+		row->winGetScreenPosition( &rx, &ry );
+		row->winGetSize( &rw, &rh );
+		const Int halfH = ( rh - (Int)gap ) / 2;
+		for( Int i = 0; i < 2; ++i )
+		{
+			GameWindow *button = findMainMenuWindow( campaignRows[ r ][ 1 + i ] );
+			if( !button )
+				continue;
+			Int x, y, w, h;
+			button->winGetScreenPosition( &x, &y );
+			button->winGetSize( &w, &h );
+			setScreenRect( button, x, ry + i * ( halfH + (Int)gap ), w, halfH );
+		}
+	}
+
+	// the faction logos shown under the single player menu must not slip under the
+	// now taller button column: keep them left of it (only one is shown at a time)
+	Int columnX, columnY;
+	if( GameWindow *border = findMainMenuWindow( "MapBorder" ) )
+	{
+		border->winGetScreenPosition( &columnX, &columnY );
+		static const char *logos[] =
+		{
+			"WinFactionTraining", "WinFactionTrainingSmall", "WinFactionTrainingMedium",
+			"WinFactionSkirmish", "WinFactionSkirmishSmall", "WinFactionSkirmishMedium",
+		};
+		for( size_t i = 0; i < sizeof( logos ) / sizeof( logos[ 0 ] ); ++i )
+		{
+			GameWindow *logo = findMainMenuWindow( logos[ i ] );
+			if( !logo )
+				continue;
+			Int x, y, w, h;
+			logo->winGetScreenPosition( &x, &y );
+			logo->winGetSize( &w, &h );
+			if( x + w > columnX - (Int)gap )
+				setScreenRect( logo, columnX - (Int)gap - w, y, w, h );
+		}
+	}
+}
+#endif
 
 //-------------------------------------------------------------------------------------------------
 /** Reveal the main menu buttons: the menu waits for the first mouse move or key press */
