@@ -127,6 +127,11 @@ static void drawButtonText( GameWindow *window, WinInstanceData *instData )
 		textPos.x = origin.x + 2;
 		textPos.y = origin.y + 0;
 	}
+	else if( BitIsSet( window->winGetStatus(), WIN_STATUS_TEXT_RIGHT ) )
+	{
+		textPos.x = origin.x + size.x - width - size.y / 4;
+		textPos.y = origin.y + (size.y / 2) - (height / 2);
+	}
 	else
 	{
 		textPos.x = origin.x + (size.x / 2) - (width / 2);

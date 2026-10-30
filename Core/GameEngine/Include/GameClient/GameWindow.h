@@ -185,6 +185,7 @@ enum
 	WIN_STATUS_ALWAYS_COLOR				= 0x01000000,		// Never render these buttons using greyscale renderer when button disabled.
 	WIN_STATUS_ON_MOUSE_DOWN			= 0x02000000,		// Pushbutton triggers on mouse down.
 	WIN_STATUS_SHORTCUT_BUTTON		= 0x04000000,   // Oh god... this is a total hack for shortcut buttons to handle rendering text top left corner...
+	WIN_STATUS_TEXT_RIGHT					= 0x08000000,   // Push button text aligned right (runtime only, like SHORTCUT_BUTTON): room for an icon on the left
 	// when you edit this, remember to edit WindowStatusNames[]
 
 };

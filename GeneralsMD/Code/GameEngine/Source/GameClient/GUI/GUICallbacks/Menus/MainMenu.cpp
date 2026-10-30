@@ -45,6 +45,7 @@
 #include "GameClient/ExtendedMessageBox.h"
 #include "GameClient/MessageBox.h"
 #include "GameClient/Display.h"
+#include "GameClient/Image.h"
 #include "GameClient/WindowLayout.h"
 #include "GameClient/Gadget.h"
 #include "GameClient/GameText.h"
@@ -1099,6 +1100,112 @@ static void setScreenRect( GameWindow *win, Int x, Int y, Int w, Int h )
 	win->winSetSize( w, h );
 }
 
+//-------------------------------------------------------------------------------------------------
+/** Touch: the single player buttons carry their faction / mode icon on the left, their
+  * text on the right. The stock icons stood in a row under the menu and grew on
+  * hover; their images move into the buttons, and the stock icon windows (normal
+  * and small, the ones the enter/hover transitions animate) are left without an
+  * image. The medium ones keep theirs and move onto the icon in the button: the
+  * selected faction grows from there into the big emblem of the difficulty screen
+  * and shrinks back into the button. All icon windows are disabled: hit testing
+  * takes the first enabled window under the finger (NO_INPUT does not count), so
+  * they would swallow taps on the buttons below them. */
+//-------------------------------------------------------------------------------------------------
+struct SoloPlayIcon
+{
+	const char *button;
+	const char *icon;
+	const char *small;
+	const char *medium;
+	GameWindow *buttonWindow;
+	GameWinDrawFunc buttonDraw;
+	const Image *image;
+};
+static SoloPlayIcon soloPlayIcons[] =
+{
+	{ "ButtonUSA",       "WinFactionUS",       "WinFactionUSSmall",       "WinFactionUSMedium",       nullptr, nullptr, nullptr },
+	{ "ButtonGLA",       "WinFactionGLA",      "WinFactionGLASmall",      "WinFactionGLAMedium",      nullptr, nullptr, nullptr },
+	{ "ButtonChina",     "WinFactionChina",    "WinFactionChinaSmall",    "WinFactionChinaMedium",    nullptr, nullptr, nullptr },
+	{ "ButtonChallenge", "WinFactionTraining", "WinFactionTrainingSmall", "WinFactionTrainingMedium", nullptr, nullptr, nullptr },
+	{ "ButtonSkirmish",  "WinFactionSkirmish", "WinFactionSkirmishSmall", "WinFactionSkirmishMedium", nullptr, nullptr, nullptr },
+};
+
+// where the icon goes inside a button of height h (left edge, vertically centred)
+static void soloPlayIconRect( GameWindow *button, const Image *image, Int *x, Int *y, Int *w, Int *h )
+{
+	Int bx, by, bw, bh;
+	button->winGetScreenPosition( &bx, &by );
+	button->winGetSize( &bw, &bh );
+	*h = bh * 4 / 5;
+	*w = ( image && image->getImageHeight() > 0 ) ? *h * image->getImageWidth() / image->getImageHeight() : *h;
+	const Int pad = ( bh - *h ) / 2;
+	*x = bx + pad;
+	*y = by + pad;
+}
+
+static void drawSoloPlayButton( GameWindow *window, WinInstanceData *instData )
+{
+	for( size_t i = 0; i < sizeof( soloPlayIcons ) / sizeof( soloPlayIcons[ 0 ] ); ++i )
+	{
+		const SoloPlayIcon &entry = soloPlayIcons[ i ];
+		if( entry.buttonWindow != window )
+			continue;
+		if( entry.buttonDraw )
+			entry.buttonDraw( window, instData );
+		if( !entry.image )
+			return;
+
+		Int x, y, w, h;
+		soloPlayIconRect( window, entry.image, &x, &y, &w, &h );
+		TheDisplay->drawImage( entry.image, x, y, x + w, y + h );
+		return;
+	}
+}
+
+static void layoutSoloPlayIcons()
+{
+	for( size_t i = 0; i < sizeof( soloPlayIcons ) / sizeof( soloPlayIcons[ 0 ] ); ++i )
+	{
+		SoloPlayIcon &entry = soloPlayIcons[ i ];
+		GameWindow *button = findMainMenuWindow( entry.button );
+		GameWindow *icon = findMainMenuWindow( entry.icon );
+		if( !button )
+			continue;
+
+		if( icon && icon->winGetEnabledImage( 0 ) )
+			entry.image = icon->winGetEnabledImage( 0 );
+		if( icon )
+		{
+			icon->winSetEnabledImage( 0, nullptr );
+			icon->winSetDisabledImage( 0, nullptr );
+			icon->winEnable( FALSE );
+		}
+		if( GameWindow *small = findMainMenuWindow( entry.small ) )
+		{
+			small->winSetEnabledImage( 0, nullptr );
+			small->winSetDisabledImage( 0, nullptr );
+			small->winEnable( FALSE );
+		}
+		if( GameWindow *medium = findMainMenuWindow( entry.medium ) )
+		{
+			Int x, y, w, h;
+			soloPlayIconRect( button, medium->winGetEnabledImage( 0 ), &x, &y, &w, &h );
+			setScreenRect( medium, x, y, w, h );
+			// a disabled window draws its disabled image: keep the emblem visible
+			medium->winSetDisabledImage( 0, medium->winGetEnabledImage( 0 ) );
+			medium->winEnable( FALSE );
+		}
+
+		if( button->winGetDrawFunc() != drawSoloPlayButton )
+		{
+			entry.buttonWindow = button;
+			entry.buttonDraw = button->winGetDrawFunc();
+			button->winSetDrawFunc( drawSoloPlayButton );
+		}
+		button->winSetStatus( WIN_STATUS_TEXT_RIGHT );
+	}
+}
+
 static void layoutMainMenuForTouch()
 {
 	if( !parentMainMenu || !TheDisplay )
@@ -1116,7 +1223,8 @@ static void layoutMainMenuForTouch()
 		{ "MapBorder",  "EarthMap",  { "ButtonUSA", "ButtonGLA", "ButtonChina", "ButtonChallenge", "ButtonSkirmish", "ButtonSingleBack" } },
 		{ "MapBorder1", "EarthMap1", { "ButtonOnline", "ButtonNetwork", "ButtonMultiBack", nullptr } },
 		{ "MapBorder3", "EarthMap3", { "ButtonLoadGame", "ButtonReplay", "ButtonLoadReplayBack", nullptr } },
-		{ "MapBorder4", "EarthMap4", { "ButtonEasy", "ButtonMedium", "ButtonHard", "ButtonDiffBack", nullptr } },
+		// the "select difficulty" title takes the first row, as in the stock layout
+		{ "MapBorder4", "EarthMap4", { "StaticTextSelectDifficulty", "ButtonEasy", "ButtonMedium", "ButtonHard", "ButtonDiffBack", nullptr } },
 	};
 	const Int MAX_BUTTONS = 6;
 
@@ -1132,6 +1240,22 @@ static void layoutMainMenuForTouch()
 	const Real pitch = ( panelBottomMax - pad - firstTop + gap ) / MAX_BUTTONS;
 	const Real buttonH = pitch - gap;
 
+	// the column is as wide as the logo's GENERALS: from the left edge of its G
+	// (6.8% into the logo image) to the end of its S (88.7%); buttons keep their stock
+	// 8 px inset from the frame
+	const Real sx = (Real)TheDisplay->getWidth() / 800.0f;
+	Real columnLeft = 532.0f * sx;
+	Real columnRight = 756.0f * sx;
+	if( GameWindow *logo = findMainMenuWindow( "Logo" ) )
+	{
+		Int lx, ly, lw, lh;
+		logo->winGetScreenPosition( &lx, &ly );
+		logo->winGetSize( &lw, &lh );
+		columnLeft = lx + 0.068f * lw;
+		columnRight = lx + 0.887f * lw;
+	}
+	const Real buttonInset = 8.0f * sx;
+
 	for( size_t d = 0; d < sizeof( dropDowns ) / sizeof( dropDowns[ 0 ] ); ++d )
 	{
 		GameWindow *border = findMainMenuWindow( dropDowns[ d ].border );
@@ -1144,22 +1268,17 @@ static void layoutMainMenuForTouch()
 			++count;
 		const Real panelBottom = firstTop + count * pitch - gap + pad;
 
-		Int x, y, w, h;
-		border->winGetScreenPosition( &x, &y );
-		border->winGetSize( &w, &h );
-		setScreenRect( border, x, (Int)panelTop, w, (Int)( panelBottom - panelTop ) );
-		map->winGetScreenPosition( &x, &y );
-		map->winGetSize( &w, &h );
-		setScreenRect( map, x, (Int)panelTop, w, (Int)( panelBottom - pad - panelTop ) );
+		const Int columnW = (Int)( columnRight - columnLeft );
+		setScreenRect( border, (Int)columnLeft, (Int)panelTop, columnW, (Int)( panelBottom - panelTop ) );
+		setScreenRect( map, (Int)columnLeft, (Int)panelTop, columnW, (Int)( panelBottom - pad - panelTop ) );
 
 		for( Int i = 0; i < count; ++i )
 		{
 			GameWindow *button = findMainMenuWindow( dropDowns[ d ].buttons[ i ] );
 			if( !button )
 				continue;
-			button->winGetScreenPosition( &x, &y );
-			button->winGetSize( &w, &h );
-			setScreenRect( button, x, (Int)( firstTop + i * pitch ), w, (Int)buttonH );
+			setScreenRect( button, (Int)( columnLeft + buttonInset ), (Int)( firstTop + i * pitch ),
+			               (Int)( columnW - 2.0f * buttonInset ), (Int)buttonH );
 		}
 	}
 
@@ -1187,32 +1306,22 @@ static void layoutMainMenuForTouch()
 			Int x, y, w, h;
 			button->winGetScreenPosition( &x, &y );
 			button->winGetSize( &w, &h );
-			setScreenRect( button, x, ry + i * ( halfH + (Int)gap ), w, halfH );
+			// they hug the column's left edge, as in the stock layout
+			setScreenRect( button, (Int)columnLeft - w, ry + i * ( halfH + (Int)gap ), w, halfH );
 		}
 	}
 
-	// the faction logos shown under the single player menu must not slip under the
-	// now taller button column: keep them left of it (only one is shown at a time)
-	Int columnX, columnY;
-	if( GameWindow *border = findMainMenuWindow( "MapBorder" ) )
+	layoutSoloPlayIcons();
+
+	// the big emblem of the difficulty screen grows into this marker: make it square
+	// (it was scaled per axis like the rest) around its stock centre
+	if( GameWindow *marker = findMainMenuWindow( "WinGrowMarker" ) )
 	{
-		border->winGetScreenPosition( &columnX, &columnY );
-		static const char *logos[] =
-		{
-			"WinFactionTraining", "WinFactionTrainingSmall", "WinFactionTrainingMedium",
-			"WinFactionSkirmish", "WinFactionSkirmishSmall", "WinFactionSkirmishMedium",
-		};
-		for( size_t i = 0; i < sizeof( logos ) / sizeof( logos[ 0 ] ); ++i )
-		{
-			GameWindow *logo = findMainMenuWindow( logos[ i ] );
-			if( !logo )
-				continue;
-			Int x, y, w, h;
-			logo->winGetScreenPosition( &x, &y );
-			logo->winGetSize( &w, &h );
-			if( x + w > columnX - (Int)gap )
-				setScreenRect( logo, columnX - (Int)gap - w, y, w, h );
-		}
+		const Real screenW = (Real)TheDisplay->getWidth();
+		const Real cx = 282.0f * screenW / 800.0f;   // stock 88..476 x 108..496
+		const Real cy = 302.0f * sy;
+		const Real side = 388.0f * sy;
+		setScreenRect( marker, (Int)( cx - side * 0.5f ), (Int)( cy - side * 0.5f ), (Int)side, (Int)side );
 	}
 }
 #endif
@@ -1326,6 +1435,13 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 		{
 			GameWindow *control = (GameWindow *)mData1;
 			Int controlID = control->winGetWindowId();
+#if defined(__ANDROID__)
+			// touch: the faction / mode icons sit in the buttons (layoutSoloPlayIcons),
+			// the stock hover growth of the big icon is not wanted
+			if(controlID == buttonChallengeID || controlID == skirmishID ||
+				 controlID == buttonUSAID || controlID == buttonGLAID || controlID == buttonChinaID)
+				break;
+#endif
 			if(controlID == onlineID)
 			{
 				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_ONLINE_HIGHLIGHTED]);
