@@ -1190,6 +1190,50 @@ void ChallengeLoadScreen::setProgressRange( Int min, Int max )
 
 // ShellGameLoadScreen Class //////////////////////////////////////////////////
 //-----------------------------------------------------------------------------
+#if defined(__ANDROID__)
+// The load screen's picture is 4:3 and the WND stretched it over the whole
+// (much wider) phone screen. Keep the window full-screen, black, with the
+// picture in a 4:3 rect at its centre; its children move into that rect.
+static Int loadScreen4x3Width( Int width, Int height )
+{
+	return MIN( width, height * 4 / 3 );
+}
+
+static void drawLoadScreen4x3( GameWindow *window, WinInstanceData *instData )
+{
+	Int x, y, w, h;
+	window->winGetScreenPosition( &x, &y );
+	window->winGetSize( &w, &h );
+	TheDisplay->drawFillRect( x, y, w, h, GameMakeColor( 0, 0, 0, 255 ) );
+	if( const Image *image = window->winGetEnabledImage( 0 ) )
+	{
+		const Int pictureW = loadScreen4x3Width( w, h );
+		const Int left = x + ( w - pictureW ) / 2;
+		TheDisplay->drawImage( image, left, y, left + pictureW, y + h );
+	}
+}
+
+static void fitLoadScreenTo4x3( GameWindow *root )
+{
+	Int w, h;
+	root->winGetSize( &w, &h );
+	const Int pictureW = loadScreen4x3Width( w, h );
+	if( pictureW >= w )
+		return;
+	const Real scale = (Real)pictureW / (Real)w;
+	const Int left = ( w - pictureW ) / 2;
+	for( GameWindow *child = root->winGetChild(); child; child = child->winGetNext() )
+	{
+		Int cx, cy, cw, ch;
+		child->winGetPosition( &cx, &cy );
+		child->winGetSize( &cw, &ch );
+		child->winSetPosition( left + (Int)( cx * scale ), cy );
+		child->winSetSize( (Int)( cw * scale ), ch );
+	}
+	root->winSetDrawFunc( drawLoadScreen4x3 );
+}
+#endif
+
 ShellGameLoadScreen::ShellGameLoadScreen()
 {
 	m_progressBar = nullptr;
@@ -1227,6 +1271,10 @@ void ShellGameLoadScreen::init( GameInfo *game )
 		firstLoad = FALSE;
 	}
 	m_progressBar->winHide(FALSE);
+#if defined(__ANDROID__)
+	if( m_loadScreen )
+		fitLoadScreenTo4x3( m_loadScreen );
+#endif
 }
 
 void ShellGameLoadScreen::reset()
