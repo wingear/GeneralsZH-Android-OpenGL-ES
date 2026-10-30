@@ -220,6 +220,8 @@ static Bool launchChallengeMenu = FALSE;
 
 static Bool dontAllowTransitions = FALSE;
 
+static void showMainMenuButtons();
+
 const Int /*TIME_OUT = 15,*/ CORNER = 10;
 void AcceptResolution();
 void DeclineResolution();
@@ -952,6 +954,14 @@ void MainMenuUpdate( WindowLayout *layout, void *userData )
 			initialGadgetDelay--;
 	}
 
+#if defined(__ANDROID__)
+	// Touch has no hovering cursor whose movement would wake the menu: the first tap
+	// only revealed it and a second one was needed to pick an item. Show the buttons
+	// as soon as the logo is up, as the commented-out block below once did.
+	if(notShown && !justEntered)
+		showMainMenuButtons();
+#endif
+
 	if(dontAllowTransitions && TheTransitionHandler->isFinished())
 		dontAllowTransitions = FALSE;
 
@@ -1060,6 +1070,19 @@ void MainMenuUpdate( WindowLayout *layout, void *userData )
 }
 
 //-------------------------------------------------------------------------------------------------
+/** Reveal the main menu buttons: the menu waits for the first mouse move or key press */
+//-------------------------------------------------------------------------------------------------
+static void showMainMenuButtons()
+{
+	initialGadgetDelay = 1;
+	dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
+	TheTransitionHandler->setGroup("MainMenuFade", TRUE);
+	TheTransitionHandler->setGroup("MainMenuDefaultMenu");
+	TheMouse->setVisibility(TRUE);
+	notShown = FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
 /** Main menu input callback */
 //-------------------------------------------------------------------------------------------------
 WindowMsgHandledType MainMenuInput( GameWindow *window, UnsignedInt msg,
@@ -1090,12 +1113,7 @@ WindowMsgHandledType MainMenuInput( GameWindow *window, UnsignedInt msg,
 
 			if (doShow)
 			{
-				initialGadgetDelay = 1;
-				dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
-				TheTransitionHandler->setGroup("MainMenuFade", TRUE);
-				TheTransitionHandler->setGroup("MainMenuDefaultMenu");
-				TheMouse->setVisibility(TRUE);
-				notShown = FALSE;
+				showMainMenuButtons();
 				return MSG_HANDLED;
 			}
 
@@ -1105,12 +1123,7 @@ WindowMsgHandledType MainMenuInput( GameWindow *window, UnsignedInt msg,
 		// --------------------------------------------------------------------------------------------
 		case GWM_CHAR:
 		{
-			initialGadgetDelay = 1;
-			dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
-			TheTransitionHandler->setGroup("MainMenuFade", TRUE);
-			TheTransitionHandler->setGroup("MainMenuDefaultMenu");
-			TheMouse->setVisibility(TRUE);
-			notShown = FALSE;
+			showMainMenuButtons();
 			return MSG_HANDLED;
 		}
 	}
