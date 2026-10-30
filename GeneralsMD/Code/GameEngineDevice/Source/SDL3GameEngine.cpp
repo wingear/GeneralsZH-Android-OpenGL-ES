@@ -1049,6 +1049,15 @@ void SDL3GameEngine::pollSDL3Events(void)
 
 			case SDL_EVENT_KEY_DOWN:
 			case SDL_EVENT_KEY_UP:
+#ifdef SAGE_MOBILE
+				// Системный «назад» (жест/кнопка Android) = ESC: выход из «Авторов»,
+				// шаг назад по меню, меню паузы в бою — как ESC на ПК. Скан-код
+				// подменяем здесь: AC_BACK (270) не влезает в байтовый скан-код движка.
+				if (event.key.scancode == SDL_SCANCODE_AC_BACK) {
+					event.key.scancode = SDL_SCANCODE_ESCAPE;
+					event.key.key = SDLK_ESCAPE;
+				}
+#endif
 				// Fighter19 pattern: direct addSDLEvent() call
 				// GeneralsX @refactor felipebraz 16/02/2026 Simplified event routing
 				if (TheKeyboard) {
