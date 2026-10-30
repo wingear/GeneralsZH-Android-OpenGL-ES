@@ -973,7 +973,17 @@ static const OptionsTabGroup optionsTabGroups[ OPTIONS_TAB_COUNT ] =
 
 static NameKeyType optionsTabID[ OPTIONS_TAB_COUNT ] = { NAMEKEY_INVALID, NAMEKEY_INVALID, NAMEKEY_INVALID, NAMEKEY_INVALID };
 static Int optionsActiveTab = 0;
-static Int optionsContentShift = 0;   ///< x shift of the frame's content (the frame grew left by the tab column)
+
+// The whole window (tabs included) is scaled uniformly to fit inside the shell
+// frame the main menu sits in (its line is at about 40..759 x 40..559 of 800x600).
+// Every window is placed from its stock screen rect through one transform, so
+// reopening the window or switching tabs never drifts.
+struct OptionsHomeRect { Int x, y, w, h; };
+static GameWindow *optionsLayoutRoot = nullptr;           ///< OptionsMenuParent the rects belong to
+static std::map<GameWindow *, OptionsHomeRect> optionsHome;
+static Real optionsScale = 1.0f;
+static ICoord2D optionsHomeOrigin;   ///< stock screen top-left of the window frame
+static ICoord2D optionsOrigin;       ///< its new screen top-left
 
 static GameWindow *findOptionsWindow( const char *name )
 {
@@ -982,25 +992,47 @@ static GameWindow *findOptionsWindow( const char *name )
 	return TheWindowManager->winGetWindowFromId( nullptr, TheNameKeyGenerator->nameToKey( fullName ) );
 }
 
-// stock position (relative to the parent) of a window we move, so the layout can
-// be re-applied any number of times; reset when the layout is created anew
-static ICoord2D optionsHomePosition( GameWindow *win )
+static void captureOptionsHome( GameWindow *win )
 {
-	static GameWindow *homeLayoutRoot = nullptr;
-	static std::map<GameWindow *, ICoord2D> home;
-	GameWindow *root = findOptionsWindow( "OptionsMenuParent" );
-	if( root != homeLayoutRoot )
+	for( ; win; win = win->winGetNext() )
 	{
-		home.clear();
-		homeLayoutRoot = root;
+		OptionsHomeRect r;
+		win->winGetScreenPosition( &r.x, &r.y );
+		win->winGetSize( &r.w, &r.h );
+		optionsHome[ win ] = r;
+		captureOptionsHome( win->winGetChild() );
 	}
-	std::map<GameWindow *, ICoord2D>::iterator it = home.find( win );
-	if( it != home.end() )
-		return it->second;
-	ICoord2D pos;
-	win->winGetPosition( &pos.x, &pos.y );
-	home[ win ] = pos;
-	return pos;
+}
+
+static void setOptionsScreenRect( GameWindow *win, Int x, Int y, Int w, Int h )
+{
+	Int px = 0, py = 0;
+	if( GameWindow *parent = win->winGetParent() )
+		parent->winGetScreenPosition( &px, &py );
+	win->winSetPosition( x - px, y - py );
+	win->winSetSize( w, h );
+}
+
+// place a window from its stock rect, optionally moved by (dx, dy) stock pixels
+static void placeOptionsWindow( GameWindow *win, Int dx = 0, Int dy = 0 )
+{
+	std::map<GameWindow *, OptionsHomeRect>::iterator it = optionsHome.find( win );
+	if( it == optionsHome.end() )
+		return;
+	const OptionsHomeRect &r = it->second;
+	setOptionsScreenRect( win,
+		optionsOrigin.x + (Int)( ( r.x + dx - optionsHomeOrigin.x ) * optionsScale ),
+		optionsOrigin.y + (Int)( ( r.y + dy - optionsHomeOrigin.y ) * optionsScale ),
+		(Int)( r.w * optionsScale ), (Int)( r.h * optionsScale ) );
+}
+
+static void placeOptionsTree( GameWindow *win )
+{
+	for( ; win; win = win->winGetNext() )
+	{
+		placeOptionsWindow( win );
+		placeOptionsTree( win->winGetChild() );
+	}
 }
 
 static void showOptionsTab( Int tab )
@@ -1016,25 +1048,11 @@ static void showOptionsTab( Int tab )
 			GameWindow *win = findOptionsWindow( group.windows[ i ] );
 			if( !win )
 				continue;
-			const ICoord2D home = optionsHomePosition( win );
 			if( g == tab )
-			{
-				win->winSetPosition( home.x + optionsContentShift + (Int)( group.dx * sx ), home.y + (Int)( group.dy * sy ) );
-				win->winHide( FALSE );
-			}
+				placeOptionsWindow( win, (Int)( group.dx * sx ), (Int)( group.dy * sy ) );
 			else
-			{
-				win->winSetPosition( home.x + optionsContentShift, home.y );
-				win->winHide( TRUE );
-			}
-		}
-		// the active tab shows by its text colour (the stock buttons have no
-		// "selected" image to show it with)
-		GameWindow *tabButton = TheWindowManager->winGetWindowFromId( nullptr, optionsTabID[ g ] );
-		if( tabButton )
-		{
-			const Color text = g == tab ? GameMakeColor( 255, 220, 0, 255 ) : GameMakeColor( 255, 255, 255, 255 );
-			tabButton->winSetEnabledTextColors( text, GameMakeColor( 0, 0, 0, 255 ) );
+				placeOptionsWindow( win );
+			win->winHide( g != tab );
 		}
 	}
 }
@@ -1060,6 +1078,50 @@ static UnicodeString optionsGroupTitle( const char *parentName )
 	return UnicodeString::TheEmptyString;
 }
 
+// A folder tab: same fill and border as the window frame. The active tab has no
+// right edge and runs a little into the frame, covering its border there, so it
+// reads as part of the window; the others are darker with a full border.
+static void drawOptionsTab( GameWindow *window, WinInstanceData *instData )
+{
+	GameWindow *frame = findOptionsWindow( "OptionsMenuParentOld" );
+	if( !frame )
+		return;
+	const WinDrawData &frameData = frame->winGetInstanceData()->m_enabledDrawData[ 0 ];
+	const Bool active = window->winGetWindowId() == (Int)optionsTabID[ optionsActiveTab ];
+
+	Int x, y, w, h;
+	window->winGetScreenPosition( &x, &y );
+	window->winGetSize( &w, &h );
+
+	Color fill = frameData.color;
+	if( !active )
+	{
+		UnsignedByte r, g, b, a;
+		GameGetColorComponents( fill, &r, &g, &b, &a );
+		fill = GameMakeColor( r / 2, g / 2, b / 2, a );
+	}
+	const Color border = frameData.borderColor;
+	const Int overlap = active ? 3 : 0;
+	TheDisplay->drawFillRect( x, y, w + overlap, h, fill );
+	TheDisplay->drawLine( x, y, x + w + overlap, y, 1.0f, border );
+	TheDisplay->drawLine( x, y + h, x + w + overlap, y + h, 1.0f, border );
+	TheDisplay->drawLine( x, y, x, y + h, 1.0f, border );
+	if( !active )
+		TheDisplay->drawLine( x + w, y, x + w, y + h, 1.0f, border );
+
+	DisplayString *text = instData->getTextDisplayString();
+	if( text && text->getTextLength() > 0 )
+	{
+		text->setFont( window->winGetFont() );
+		text->setWordWrapCentered( TRUE );
+		text->setWordWrap( w - 8 );
+		Int tw, th;
+		text->getSize( &tw, &th );
+		const Color textColor = active ? GameMakeColor( 255, 255, 255, 255 ) : GameMakeColor( 150, 150, 150, 255 );
+		text->draw( x + ( w - tw ) / 2, y + ( h - th ) / 2, textColor, GameMakeColor( 0, 0, 0, 255 ) );
+	}
+}
+
 static void layoutOptionsMenuForTouch()
 {
 	GameWindow *root = findOptionsWindow( "OptionsMenuParent" );
@@ -1069,102 +1131,48 @@ static void layoutOptionsMenuForTouch()
 	if( !root || !frame || !back || !video )
 		return;
 
-	const Real sy = (Real)TheDisplay->getHeight() / 600.0f;
-	Int rootX, rootY, frameX, frameY, frameW, frameH, videoX, videoY;
-	root->winGetScreenPosition( &rootX, &rootY );
-	frame->winGetScreenPosition( &frameX, &frameY );
-	frame->winGetSize( &frameW, &frameH );
-	video->winGetScreenPosition( &videoX, &videoY );
+	if( root != optionsLayoutRoot )
+	{
+		optionsLayoutRoot = root;
+		optionsHome.clear();
+		OptionsHomeRect r;
+		root->winGetScreenPosition( &r.x, &r.y );
+		root->winGetSize( &r.w, &r.h );
+		optionsHome[ root ] = r;
+		captureOptionsHome( root->winGetChild() );
+	}
 
-	// --- the window frame grows to the left by a tab column; its content (and the
-	//     SEE_THRU parent around it, which clips its children) stays where it was
 	const Real sx = (Real)TheDisplay->getWidth() / 800.0f;
-	const Int column = (Int)( 120.0f * sx );
-	GameWindow *growing[] = { root, frame };
-	for( Int k = 0; k < 2; ++k )
-	{
-		GameWindow *win = growing[ k ];
-		const ICoord2D home = optionsHomePosition( win );
-		static std::map<GameWindow *, ICoord2D> homeSize;
-		if( homeSize.find( win ) == homeSize.end() )
-		{
-			ICoord2D size;
-			win->winGetSize( &size.x, &size.y );
-			homeSize[ win ] = size;
-		}
-		// root is moved relative to its own parent, frame relative to root (which
-		// already moved left by the column: keep frame's left edge on root's)
-		win->winSetPosition( k == 0 ? home.x - column : home.x, home.y );
-		win->winSetSize( homeSize[ win ].x + column, homeSize[ win ].y );
-		for( GameWindow *child = win->winGetChild(); child; child = child->winGetNext() )
-		{
-			if( child == frame )
-				continue;
-			const ICoord2D childHome = optionsHomePosition( child );
-			child->winSetPosition( childHome.x + column, childHome.y );
-		}
-	}
-	optionsContentShift = column;
-	frame->winGetScreenPosition( &frameX, &frameY );
-	root = frame;
-	rootX = frameX;
-	rootY = frameY;
+	const Real sy = (Real)TheDisplay->getHeight() / 600.0f;
+	const OptionsHomeRect &fh = optionsHome[ frame ];
 
-	const Int gap = (Int)( 8.0f * sy );
-	const Int tabW = column - 2 * gap;
-	const Int tabH = (Int)( 64.0f * sy );   // two lines: the titles are "XXX OPTIONS"
-	for( Int g = 0; g < OPTIONS_TAB_COUNT && tabW > 0; ++g )
-	{
-		AsciiString name;
-		name.format( "OptionsMenu.wnd:ButtonTab%d", g );
-		optionsTabID[ g ] = TheNameKeyGenerator->nameToKey( name );
-		if( TheWindowManager->winGetWindowFromId( nullptr, optionsTabID[ g ] ) )
-			continue;   // already made for this layout
+	// fit tab column + frame inside the shell frame, centred
+	const Real left = 44.0f * sx, right = 755.0f * sx, top = 44.0f * sy, bottom = 555.0f * sy;
+	const Real tabColumn = 120.0f * sx;   // stock pixels, scaled with the rest
+	optionsScale = MIN( 1.0f, MIN( ( bottom - top ) / fh.h, ( right - left ) / ( fh.w + tabColumn ) ) );
+	const Real totalW = ( fh.w + tabColumn ) * optionsScale;
+	const Real totalH = fh.h * optionsScale;
+	const Int newLeft = (Int)( left + ( ( right - left ) - totalW ) * 0.5f );
+	optionsHomeOrigin.x = fh.x;
+	optionsHomeOrigin.y = fh.y;
+	optionsOrigin.x = newLeft + (Int)( tabColumn * optionsScale );
+	optionsOrigin.y = (Int)( top + ( ( bottom - top ) - totalH ) * 0.5f );
 
-		WinInstanceData instData;
-		instData.init();
-		BitSet( instData.m_style, GWS_PUSH_BUTTON | GWS_MOUSE_TRACK );
-		// a label creates the button's display string (set to the real title below)
-		instData.m_textLabelString = "Tab";
-
-		GameWindow *tab = TheWindowManager->gogoGadgetPushButton( root,
-			WIN_STATUS_ENABLED | WIN_STATUS_IMAGE,
-			gap, videoY - rootY + g * ( tabH + gap ), tabW, tabH,
-			&instData, back->winGetFont(), TRUE );
-		if( !tab )
-			continue;
-		tab->winSetWindowId( optionsTabID[ g ] );
-		// the label goes through the gadget's own system callback: set it before
-		// the callback is replaced to route the clicks to OptionsMenuSystem
-		GadgetButtonSetText( tab, optionsGroupTitle( optionsTabGroups[ g ].header ) );
-		tab->winSetSystemFunc( OptionsMenuSystem );
-		tab->winSetDrawFunc( back->winGetDrawFunc() );
-		// look like the stock buttons (the gadget factory does not take draw data)
-		WinInstanceData *tabData = tab->winGetInstanceData();
-		const WinInstanceData *backData = back->winGetInstanceData();
-		for( Int i = 0; i < MAX_DRAW_DATA; ++i )
-		{
-			tabData->m_enabledDrawData[ i ] = backData->m_enabledDrawData[ i ];
-			tabData->m_disabledDrawData[ i ] = backData->m_disabledDrawData[ i ];
-			tabData->m_hiliteDrawData[ i ] = backData->m_hiliteDrawData[ i ];
-		}
-		tabData->m_enabledText = backData->m_enabledText;
-		tabData->m_disabledText = backData->m_disabledText;
-		tabData->m_hiliteText = backData->m_hiliteText;
-	}
+	// the SEE_THRU parent covers the tabs and the frame; then everything inside it
+	setOptionsScreenRect( root, newLeft, optionsOrigin.y, (Int)totalW, (Int)totalH );
+	placeOptionsTree( root->winGetChild() );
 
 	// --- the action buttons in a column, bottom-right of the window, Back lowest
 	const char *actions[] = { "ButtonDefaults", "ButtonExtras", "ButtonAccept", "ButtonBack" };
 	const Int numActions = sizeof( actions ) / sizeof( actions[ 0 ] );
-	const ICoord2D backHome = optionsHomePosition( back );
-	Int backW, backH;
-	back->winGetSize( &backW, &backH );
-	for( Int i = 0; i < numActions; ++i )
+	const OptionsHomeRect backHome = optionsHome[ back ];
+	const Int gapHome = (Int)( 6.0f * sy );
+	Int slot = 0;
+	for( Int i = numActions - 1; i >= 0; --i )
 	{
 		GameWindow *button = findOptionsWindow( actions[ i ] );
-		if( !button )
+		if( !button || optionsHome.find( button ) == optionsHome.end() )
 			continue;
-		optionsHomePosition( button );
 		if( button != back && !button->winGetEnabledImage( 0 ) )
 		{
 			// the runtime-made Extras button: give it the stock button look
@@ -1182,14 +1190,45 @@ static void layoutOptionsMenuForTouch()
 			button->winSetFont( back->winGetFont() );
 			button->winSetDrawFunc( back->winGetDrawFunc() );
 		}
-		Int px = 0, py = 0;
-		if( GameWindow *parent = button->winGetParent() )
-			parent->winGetScreenPosition( &px, &py );
-		Int bx, by;
-		back->winGetParent()->winGetScreenPosition( &bx, &by );
-		const Int screenY = by + backHome.y - ( numActions - 1 - i ) * ( backH + gap );
-		button->winSetPosition( bx + backHome.x + optionsContentShift - px, screenY - py );
-		button->winSetSize( backW, backH );
+		const Int homeY = backHome.y - slot * ( backHome.h + gapHome );
+		setOptionsScreenRect( button,
+			optionsOrigin.x + (Int)( ( backHome.x - optionsHomeOrigin.x ) * optionsScale ),
+			optionsOrigin.y + (Int)( ( homeY - optionsHomeOrigin.y ) * optionsScale ),
+			(Int)( backHome.w * optionsScale ), (Int)( backHome.h * optionsScale ) );
+		++slot;
+	}
+
+	// --- the tabs, left of the frame and touching it
+	Int videoX, videoY;
+	video->winGetScreenPosition( &videoX, &videoY );
+	const Int tabW = (Int)( tabColumn * optionsScale );
+	const Int tabH = (Int)( 64.0f * sy * optionsScale );   // two lines: the titles are "XXX OPTIONS"
+	const Int tabGap = (Int)( 6.0f * sy * optionsScale );
+	for( Int g = 0; g < OPTIONS_TAB_COUNT && tabW > 0; ++g )
+	{
+		AsciiString name;
+		name.format( "OptionsMenu.wnd:ButtonTab%d", g );
+		optionsTabID[ g ] = TheNameKeyGenerator->nameToKey( name );
+		GameWindow *tab = TheWindowManager->winGetWindowFromId( nullptr, optionsTabID[ g ] );
+		if( !tab )
+		{
+			WinInstanceData instData;
+			instData.init();
+			BitSet( instData.m_style, GWS_PUSH_BUTTON | GWS_MOUSE_TRACK );
+			// a label creates the button's display string (set to the real title below)
+			instData.m_textLabelString = "Tab";
+			tab = TheWindowManager->gogoGadgetPushButton( root, WIN_STATUS_ENABLED, 0, 0, tabW, tabH,
+				&instData, back->winGetFont(), TRUE );
+			if( !tab )
+				continue;
+			tab->winSetWindowId( optionsTabID[ g ] );
+			// the label goes through the gadget's own system callback: set it before
+			// the callback is replaced to route the clicks to OptionsMenuSystem
+			GadgetButtonSetText( tab, optionsGroupTitle( optionsTabGroups[ g ].header ) );
+			tab->winSetSystemFunc( OptionsMenuSystem );
+			tab->winSetDrawFunc( drawOptionsTab );
+		}
+		setOptionsScreenRect( tab, newLeft, videoY + g * ( tabH + tabGap ), tabW, tabH );
 	}
 
 	showOptionsTab( optionsActiveTab );
