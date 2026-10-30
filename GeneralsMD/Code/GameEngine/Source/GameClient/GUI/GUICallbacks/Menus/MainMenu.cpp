@@ -1915,7 +1915,9 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				GameWindow *win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionTraining"));
 				if(win)
 					win->winHide(TRUE);
-				TheTransitionHandler->reverse("MainMenuSinglePlayerMenuBackTraining");
+				// "...BackTraining" also fades the logo; reversed here it faded the logo out
+				// and nothing ever faded it back in. Leave the logo up, as for the factions.
+				TheTransitionHandler->reverse("MainMenuSinglePlayerMenuBack");
 				TheTransitionHandler->setGroup("MainMenuDifficultyMenuTraining");
 				campaignSelected = TRUE;
 				showLogo = FALSE;
