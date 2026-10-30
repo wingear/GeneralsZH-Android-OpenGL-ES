@@ -384,9 +384,10 @@ private:
 	// --- render-to-texture ---
 	GLuint m_curFbo = 0;        // 0 = default framebuffer
 	UINT m_rtWidth = 0, m_rtHeight = 0;   // размер текущего таргета (для viewport-флипа)
+	UINT m_vpWidth = 0, m_vpHeight = 0;   // размер текущего вьюпорта (полупиксельный сдвиг D3D)
 	// --- GL-объекты конвейера ---
 	GLuint m_prog = 0;
-	GLint m_locMVP = -1, m_locRhw = -1, m_locScreen = -1, m_locFlipY = -1;
+	GLint m_locMVP = -1, m_locRhw = -1, m_locScreen = -1, m_locFlipY = -1, m_locHalfPixel = -1;
 	GLint m_locTex0 = -1, m_locTex1 = -1, m_locTex0Bound = -1, m_locTex1Bound = -1;
 	GLint m_locCStage[2] = {-1, -1}, m_locAStage[2] = {-1, -1};
 	GLint m_locAlphaFunc = -1, m_locAlphaRef = -1;
@@ -428,6 +429,7 @@ private:
 	int m_appliedUvSrc[2] = {-1, -1}, m_appliedUvProj[2] = {-1, -1};
 	int m_appliedTexBound[2] = {-1, -1};
 	int m_appliedScreenW = -1, m_appliedScreenH = -1;
+	int m_appliedVpW = -1, m_appliedVpH = -1;
 	float m_appliedFlip = 0.0f;
 	GLuint m_appliedTexId[2] = {(GLuint)-1, (GLuint)-1};
 	GLuint m_appliedProg = 0;

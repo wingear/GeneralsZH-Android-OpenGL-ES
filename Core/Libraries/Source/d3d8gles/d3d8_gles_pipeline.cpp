@@ -114,6 +114,7 @@ uniform mat4 uWorld;
 uniform bool uRhw;
 uniform vec2 uScreen;
 uniform float uFlipY;   // -1 при рендере в FBO: строка 0 текстуры = верх (D3D-сэмплинг)
+uniform vec2 uHalfPixel;   // (1/ширина, 1/высота) вьюпорта: полпикселя в NDC
 // UV на СТЕЙДЖ: источник (0=набор0, 1=набор1, 2=camera-space позиция texgen)
 // и текстурная матрица (identity если TTF=DISABLE). Шрауд/облака = texgen.
 uniform mat4 uWV;
@@ -148,6 +149,12 @@ void main() {
 	} else {
 		gl_Position = uMVP * vec4(aPos.xyz, 1.0);
 	}
+	// Правило растеризации D3D8: центр пикселя — в целых координатах, в GL —
+	// в +0.5. Сдвигаем всё на полпикселя вправо-вниз, как D3D. Без этого
+	// 2D движка (Render2D сам сдвигает на -0.5 под D3D) ложилось на полпикселя
+	// мимо сетки: билинейка на стыках плиток кнопок/полос подмешивала соседний
+	// тексель атласа — вертикальные полоски по всей ширине.
+	gl_Position.xy += vec2(uHalfPixel.x, -uHalfPixel.y) * gl_Position.w;
 	gl_Position.y *= uFlipY;
 	vec4 dif = aColor.bgra;   // D3DCOLOR в памяти: B,G,R,A
 	if (uLighting) {
@@ -333,6 +340,7 @@ bool GXDevice::gx_ensure_program()
 	m_locRhw       = glGetUniformLocation(m_prog, "uRhw");
 	m_locScreen    = glGetUniformLocation(m_prog, "uScreen");
 	m_locFlipY     = glGetUniformLocation(m_prog, "uFlipY");
+	m_locHalfPixel = glGetUniformLocation(m_prog, "uHalfPixel");
 	m_locTex0      = glGetUniformLocation(m_prog, "uTex0");
 	m_locTex1      = glGetUniformLocation(m_prog, "uTex1");
 	m_locTex0Bound = glGetUniformLocation(m_prog, "uTex0Bound");
@@ -385,6 +393,7 @@ void GXDevice::gx_invalidate_gl_caches()
 	m_appliedUvProj[0] = m_appliedUvProj[1] = -1;
 	m_appliedTexBound[0] = m_appliedTexBound[1] = -1;
 	m_appliedScreenW = m_appliedScreenH = -1;
+	m_appliedVpW = m_appliedVpH = -1;
 	m_appliedFlip = 0.0f;
 	m_appliedTexId[0] = m_appliedTexId[1] = (GLuint)-1;
 	m_appliedProg = 0;
@@ -421,6 +430,12 @@ bool GXDevice::gx_apply_state(const uint8_t *vertexBase, UINT stride, GLuint vbo
 		glUniform2f(m_locScreen, (float)m_rtWidth, (float)m_rtHeight);
 		m_appliedScreenW = (int)m_rtWidth;
 		m_appliedScreenH = (int)m_rtHeight;
+	}
+	if (m_appliedVpW != (int)m_vpWidth || m_appliedVpH != (int)m_vpHeight) {
+		glUniform2f(m_locHalfPixel, m_vpWidth ? 1.0f / (float)m_vpWidth : 0.0f,
+		                            m_vpHeight ? 1.0f / (float)m_vpHeight : 0.0f);
+		m_appliedVpW = (int)m_vpWidth;
+		m_appliedVpH = (int)m_vpHeight;
 	}
 	const float flip = m_curFbo ? -1.0f : 1.0f;
 	if (m_appliedFlip != flip) {
@@ -829,6 +844,8 @@ HRESULT GXDevice::SetRenderTarget(IDirect3DSurface8 *rt, IDirect3DSurface8 *)
 		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
 	}
 	glViewport(0, 0, (GLsizei)m_rtWidth, (GLsizei)m_rtHeight);
+	m_vpWidth = m_rtWidth;
+	m_vpHeight = m_rtHeight;
 	// Y-флип меняет winding — переприменить cull, если движок его задавал
 	// (значение то же — снять валид-флаг, иначе ранний выход съест переприменение).
 	if (m_rs[D3DRS_CULLMODE]) {
@@ -1046,6 +1063,7 @@ void GXDevice::gx_draw_fps_overlay()
 	glUniform1i(m_locRhw, 1);
 	glUniform2f(m_locScreen, (float)m_width, (float)m_height);
 	glUniform1f(m_locFlipY, 1.0f);
+	glUniform2f(m_locHalfPixel, 0.0f, 0.0f);   // свои цифры, D3D-правило не нужно
 	glUniform1i(m_locLighting, 0);
 	glUniform1i(m_locAlphaFunc, 0);
 	glUniform4i(m_locCStage[0], 1, 2, 1, 1);   // DISABLE: fragColor = vColor

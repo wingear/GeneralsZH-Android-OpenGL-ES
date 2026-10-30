@@ -18,6 +18,8 @@ GXDevice::GXDevice(SDL_Window *win, SDL_GLContext ctx, const D3DPRESENT_PARAMETE
 	glViewport(0, 0, (GLsizei)m_width, (GLsizei)m_height);
 	m_rtWidth = m_width;
 	m_rtHeight = m_height;
+	m_vpWidth = m_width;
+	m_vpHeight = m_height;
 	memset(&m_world, 0, sizeof(m_world)); m_world._11 = m_world._22 = m_world._33 = m_world._44 = 1.0f;
 	m_view = m_world;
 	m_proj = m_world;
@@ -218,6 +220,8 @@ HRESULT GXDevice::SetViewport(const D3DVIEWPORT8 *vp)
 	const GLint glY = m_curFbo ? (GLint)vp->Y
 	                           : (GLint)(m_rtHeight - vp->Y - vp->Height);
 	glViewport((GLint)vp->X, glY, (GLsizei)vp->Width, (GLsizei)vp->Height);
+	m_vpWidth = vp->Width;
+	m_vpHeight = vp->Height;
 	glDepthRangef(vp->MinZ, vp->MaxZ);
 	return D3D_OK;
 }
