@@ -58,6 +58,9 @@
 #include "GameClient/GadgetSlider.h"
 
 #include <map>
+#include <algorithm>
+#include <string>
+#include <vector>
 #include "GameClient/HeaderTemplate.h"
 #include "GameClient/Shell.h"
 #include "GameClient/KeyDefs.h"
@@ -965,10 +968,10 @@ struct OptionsTabGroup
 
 static const OptionsTabGroup optionsTabGroups[ OPTIONS_TAB_COUNT ] =
 {
-	{ "VideoParent",   { "VideoParent", "Line1", nullptr },                                          0.0f,    0.0f },
-	{ "AudioParent",   { "AudioParent", "SliderMusicVolume", "SliderSFXVolume", "Line2", nullptr }, -240.0f,  0.0f },
-	{ "ScrollParent",  { "ScrollParent", "Line3", nullptr },                                         0.0f, -203.0f },
-	{ "NetworkParent", { "NetworkParent", "Line4", nullptr },                                        0.0f, -330.0f },
+	{ "VideoParent",   { "VideoParent", nullptr },                                          0.0f,    0.0f },
+	{ "AudioParent",   { "AudioParent", "SliderMusicVolume", "SliderSFXVolume", nullptr }, -240.0f,  0.0f },
+	{ "ScrollParent",  { "ScrollParent", nullptr },                                         0.0f, -203.0f },
+	{ "NetworkParent", { "NetworkParent", nullptr },                                        0.0f, -330.0f },
 };
 
 static NameKeyType optionsTabID[ OPTIONS_TAB_COUNT ] = { NAMEKEY_INVALID, NAMEKEY_INVALID, NAMEKEY_INVALID, NAMEKEY_INVALID };
@@ -982,6 +985,7 @@ struct OptionsHomeRect { Int x, y, w, h; };
 static GameWindow *optionsLayoutRoot = nullptr;           ///< OptionsMenuParent the rects belong to
 static std::map<GameWindow *, OptionsHomeRect> optionsHome;
 static Real optionsScale = 1.0f;
+static Int optionsHeaderCrop[ OPTIONS_TAB_COUNT ] = { 0, 0, 0, 0 };   ///< stock px cut off each group's top (its title)
 static ICoord2D optionsHomeOrigin;   ///< stock screen top-left of the window frame
 static ICoord2D optionsOrigin;       ///< its new screen top-left
 
@@ -1049,7 +1053,7 @@ static void showOptionsTab( Int tab )
 			if( !win )
 				continue;
 			if( g == tab )
-				placeOptionsWindow( win, (Int)( group.dx * sx ), (Int)( group.dy * sy ) );
+				placeOptionsWindow( win, (Int)( group.dx * sx ), (Int)( group.dy * sy ) - optionsHeaderCrop[ g ] );
 			else
 				placeOptionsWindow( win );
 			win->winHide( g != tab );
@@ -1058,24 +1062,69 @@ static void showOptionsTab( Int tab )
 }
 
 // the group's title: the static text on its parent's top row
-static UnicodeString optionsGroupTitle( const char *parentName )
+static GameWindow *findOptionsGroupHeader( const char *parentName )
 {
 	GameWindow *parent = findOptionsWindow( parentName );
 	if( !parent )
-		return UnicodeString::TheEmptyString;
+		return nullptr;
 	for( GameWindow *child = parent->winGetChild(); child; child = child->winGetNext() )
 	{
 		Int x, y;
 		child->winGetPosition( &x, &y );
 		if( BitIsSet( child->winGetStyle(), GWS_STATIC_TEXT ) && y <= 2 )
+			return child;
+	}
+	return nullptr;
+}
+
+static UnicodeString optionsGroupTitle( const char *parentName )
+{
+	GameWindow *header = findOptionsGroupHeader( parentName );
+	if( !header )
+		return UnicodeString::TheEmptyString;
+	const AsciiString &label = header->winGetInstanceData()->m_textLabelString;
+	if( label.isNotEmpty() )
+		return TheGameText->fetch( label );
+	return GadgetStaticTextGetText( header );
+}
+
+// The titles are "DISPLAY OPTIONS", "AUDIO OPTIONS", ...: on a tab the word they
+// all share is noise. Drop the words common to every title, whatever the language.
+static void stripCommonTitleWords( UnicodeString titles[ OPTIONS_TAB_COUNT ] )
+{
+	std::vector<std::wstring> words[ OPTIONS_TAB_COUNT ];
+	for( Int g = 0; g < OPTIONS_TAB_COUNT; ++g )
+	{
+		std::wstring title( titles[ g ].str() );
+		size_t pos = 0;
+		while( pos < title.size() )
 		{
-			const AsciiString &label = child->winGetInstanceData()->m_textLabelString;
-			if( label.isNotEmpty() )
-				return TheGameText->fetch( label );
-			return GadgetStaticTextGetText( child );
+			const size_t end = title.find( L' ', pos );
+			const std::wstring word = title.substr( pos, end == std::wstring::npos ? std::wstring::npos : end - pos );
+			if( !word.empty() )
+				words[ g ].push_back( word );
+			if( end == std::wstring::npos )
+				break;
+			pos = end + 1;
 		}
 	}
-	return UnicodeString::TheEmptyString;
+	for( Int g = 0; g < OPTIONS_TAB_COUNT; ++g )
+	{
+		std::wstring kept;
+		for( size_t w = 0; w < words[ g ].size(); ++w )
+		{
+			Bool common = TRUE;
+			for( Int o = 0; o < OPTIONS_TAB_COUNT && common; ++o )
+				common = std::find( words[ o ].begin(), words[ o ].end(), words[ g ][ w ] ) != words[ o ].end();
+			if( common )
+				continue;
+			if( !kept.empty() )
+				kept += L' ';
+			kept += words[ g ][ w ];
+		}
+		if( !kept.empty() )
+			titles[ g ] = UnicodeString( kept.c_str() );
+	}
 }
 
 // A folder tab: same fill and border as the window frame. The active tab has no
@@ -1101,10 +1150,11 @@ static void drawOptionsTab( GameWindow *window, WinInstanceData *instData )
 		fill = GameMakeColor( r / 2, g / 2, b / 2, a );
 	}
 	const Color border = frameData.borderColor;
-	const Int overlap = active ? 3 : 0;
-	TheDisplay->drawFillRect( x, y, w + overlap, h, fill );
-	TheDisplay->drawLine( x, y, x + w + overlap, y, 1.0f, border );
-	TheDisplay->drawLine( x, y + h, x + w + overlap, y + h, 1.0f, border );
+	// the tab ends exactly where the frame starts; the frame leaves its left edge
+	// open beside the active tab (drawOptionsFrame), so the two fills join seamlessly
+	TheDisplay->drawFillRect( x, y, w, h, fill );
+	TheDisplay->drawLine( x, y, x + w, y, 1.0f, border );
+	TheDisplay->drawLine( x, y + h, x + w, y + h, 1.0f, border );
 	TheDisplay->drawLine( x, y, x, y + h, 1.0f, border );
 	if( !active )
 		TheDisplay->drawLine( x + w, y, x + w, y + h, 1.0f, border );
@@ -1120,6 +1170,33 @@ static void drawOptionsTab( GameWindow *window, WinInstanceData *instData )
 		const Color textColor = active ? GameMakeColor( 255, 255, 255, 255 ) : GameMakeColor( 150, 150, 150, 255 );
 		text->draw( x + ( w - tw ) / 2, y + ( h - th ) / 2, textColor, GameMakeColor( 0, 0, 0, 255 ) );
 	}
+}
+
+// The window frame as the stock draw does it (fill + 1 px border), except that
+// its left edge stays open beside the active tab
+static void drawOptionsFrame( GameWindow *window, WinInstanceData *instData )
+{
+	const WinDrawData &data = instData->m_enabledDrawData[ 0 ];
+	Int x, y, w, h;
+	window->winGetScreenPosition( &x, &y );
+	window->winGetSize( &w, &h );
+	TheDisplay->drawFillRect( x, y, w, h, data.color );
+	TheDisplay->drawLine( x, y, x + w, y, 1.0f, data.borderColor );
+	TheDisplay->drawLine( x, y + h, x + w, y + h, 1.0f, data.borderColor );
+	TheDisplay->drawLine( x + w, y, x + w, y + h, 1.0f, data.borderColor );
+
+	Int gapTop = y, gapBottom = y;
+	if( GameWindow *tab = TheWindowManager->winGetWindowFromId( nullptr, optionsTabID[ optionsActiveTab ] ) )
+	{
+		Int tx, tw, th;
+		tab->winGetScreenPosition( &tx, &gapTop );
+		tab->winGetSize( &tw, &th );
+		gapBottom = gapTop + th;
+	}
+	if( gapTop > y )
+		TheDisplay->drawLine( x, y, x, gapTop, 1.0f, data.borderColor );
+	if( gapBottom < y + h )
+		TheDisplay->drawLine( x, gapBottom, x, y + h, 1.0f, data.borderColor );
 }
 
 static void layoutOptionsMenuForTouch()
@@ -1140,6 +1217,37 @@ static void layoutOptionsMenuForTouch()
 		root->winGetSize( &r.w, &r.h );
 		optionsHome[ root ] = r;
 		captureOptionsHome( root->winGetChild() );
+
+		// the group titles go (the tabs name the groups): cut each group's frame
+		// below its title; the content keeps its screen place, the group then
+		// moves up by the cut (showOptionsTab)
+		for( Int g = 0; g < OPTIONS_TAB_COUNT; ++g )
+		{
+			optionsHeaderCrop[ g ] = 0;
+			GameWindow *parent = findOptionsWindow( optionsTabGroups[ g ].header );
+			GameWindow *header = findOptionsGroupHeader( optionsTabGroups[ g ].header );
+			if( !parent || !header )
+				continue;
+			OptionsHomeRect &ph = optionsHome[ parent ];
+			const OptionsHomeRect &hh = optionsHome[ header ];
+			const Int crop = hh.y + hh.h - ph.y;
+			if( crop <= 0 || crop >= ph.h )
+				continue;
+			ph.y += crop;
+			ph.h -= crop;
+			optionsHeaderCrop[ g ] = crop;
+		}
+	}
+	for( Int g = 0; g < OPTIONS_TAB_COUNT; ++g )
+	{
+		if( GameWindow *header = findOptionsGroupHeader( optionsTabGroups[ g ].header ) )
+			header->winHide( TRUE );
+	}
+	const char *titleLines[] = { "Line1", "Line2", "Line3", "Line4" };
+	for( Int i = 0; i < 4; ++i )
+	{
+		if( GameWindow *line = findOptionsWindow( titleLines[ i ] ) )
+			line->winHide( TRUE );
 	}
 
 	const Real sx = (Real)TheDisplay->getWidth() / 800.0f;
@@ -1161,6 +1269,7 @@ static void layoutOptionsMenuForTouch()
 	// the SEE_THRU parent covers the tabs and the frame; then everything inside it
 	setOptionsScreenRect( root, newLeft, optionsOrigin.y, (Int)totalW, (Int)totalH );
 	placeOptionsTree( root->winGetChild() );
+	frame->winSetDrawFunc( drawOptionsFrame );
 
 	// --- the action buttons in a column, bottom-right of the window, Back lowest
 	const char *actions[] = { "ButtonDefaults", "ButtonExtras", "ButtonAccept", "ButtonBack" };
@@ -1202,8 +1311,13 @@ static void layoutOptionsMenuForTouch()
 	Int videoX, videoY;
 	video->winGetScreenPosition( &videoX, &videoY );
 	const Int tabW = (Int)( tabColumn * optionsScale );
-	const Int tabH = (Int)( 64.0f * sy * optionsScale );   // two lines: the titles are "XXX OPTIONS"
+	const Int tabH = (Int)( 48.0f * sy * optionsScale );
 	const Int tabGap = (Int)( 6.0f * sy * optionsScale );
+	UnicodeString titles[ OPTIONS_TAB_COUNT ];
+	for( Int g = 0; g < OPTIONS_TAB_COUNT; ++g )
+		titles[ g ] = optionsGroupTitle( optionsTabGroups[ g ].header );
+	stripCommonTitleWords( titles );
+
 	for( Int g = 0; g < OPTIONS_TAB_COUNT && tabW > 0; ++g )
 	{
 		AsciiString name;
@@ -1224,7 +1338,7 @@ static void layoutOptionsMenuForTouch()
 			tab->winSetWindowId( optionsTabID[ g ] );
 			// the label goes through the gadget's own system callback: set it before
 			// the callback is replaced to route the clicks to OptionsMenuSystem
-			GadgetButtonSetText( tab, optionsGroupTitle( optionsTabGroups[ g ].header ) );
+			GadgetButtonSetText( tab, titles[ g ] );
 			tab->winSetSystemFunc( OptionsMenuSystem );
 			tab->winSetDrawFunc( drawOptionsTab );
 		}
