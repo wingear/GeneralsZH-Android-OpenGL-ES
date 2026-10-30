@@ -47,13 +47,17 @@
 #include "GameClient/InGameUI.h"
 #include "GameClient/LookAtXlat.h"
 #include "GameClient/WindowLayout.h"
+#include "Common/FileSystem.h"
 #include "GameClient/Gadget.h"
 #include "GameClient/GadgetCheckBox.h"
+#include "GameClient/GadgetPushButton.h"
 #include "GameClient/GadgetStaticText.h"
 #include "GameClient/GadgetTextEntry.h"
 #include "GameClient/GadgetComboBox.h"
 #include "GameClient/GadgetRadioButton.h"
 #include "GameClient/GadgetSlider.h"
+
+#include <map>
 #include "GameClient/HeaderTemplate.h"
 #include "GameClient/Shell.h"
 #include "GameClient/KeyDefs.h"
@@ -943,6 +947,268 @@ static void initLabelVersion()
 //-------------------------------------------------------------------------------------------------
 /** Initialize the options menu */
 //-------------------------------------------------------------------------------------------------
+#if defined(__ANDROID__)
+//-------------------------------------------------------------------------------------------------
+// Touch layout: the stock window shows all four option groups at once, crammed
+// together. Here tabs left of the window pick one group (display / audio /
+// controls / network), the group moves to the top-left of the window, and the
+// action buttons stand in a column in its bottom-right corner.
+//-------------------------------------------------------------------------------------------------
+static const Int OPTIONS_TAB_COUNT = 4;
+
+struct OptionsTabGroup
+{
+	const char *header;        ///< group parent; its top-row static text names the tab
+	const char *windows[ 5 ];  ///< windows shown with the group, nullptr-terminated
+	Real dx, dy;               ///< move to the display group's corner, in WND (800x600) units
+};
+
+static const OptionsTabGroup optionsTabGroups[ OPTIONS_TAB_COUNT ] =
+{
+	{ "VideoParent",   { "VideoParent", "Line1", nullptr },                                          0.0f,    0.0f },
+	{ "AudioParent",   { "AudioParent", "SliderMusicVolume", "SliderSFXVolume", "Line2", nullptr }, -240.0f,  0.0f },
+	{ "ScrollParent",  { "ScrollParent", "Line3", nullptr },                                         0.0f, -203.0f },
+	{ "NetworkParent", { "NetworkParent", "Line4", nullptr },                                        0.0f, -330.0f },
+};
+
+static NameKeyType optionsTabID[ OPTIONS_TAB_COUNT ] = { NAMEKEY_INVALID, NAMEKEY_INVALID, NAMEKEY_INVALID, NAMEKEY_INVALID };
+static Int optionsActiveTab = 0;
+static Int optionsContentShift = 0;   ///< x shift of the frame's content (the frame grew left by the tab column)
+
+static GameWindow *findOptionsWindow( const char *name )
+{
+	AsciiString fullName;
+	fullName.format( "OptionsMenu.wnd:%s", name );
+	return TheWindowManager->winGetWindowFromId( nullptr, TheNameKeyGenerator->nameToKey( fullName ) );
+}
+
+// stock position (relative to the parent) of a window we move, so the layout can
+// be re-applied any number of times; reset when the layout is created anew
+static ICoord2D optionsHomePosition( GameWindow *win )
+{
+	static GameWindow *homeLayoutRoot = nullptr;
+	static std::map<GameWindow *, ICoord2D> home;
+	GameWindow *root = findOptionsWindow( "OptionsMenuParent" );
+	if( root != homeLayoutRoot )
+	{
+		home.clear();
+		homeLayoutRoot = root;
+	}
+	std::map<GameWindow *, ICoord2D>::iterator it = home.find( win );
+	if( it != home.end() )
+		return it->second;
+	ICoord2D pos;
+	win->winGetPosition( &pos.x, &pos.y );
+	home[ win ] = pos;
+	return pos;
+}
+
+static void showOptionsTab( Int tab )
+{
+	const Real sx = (Real)TheDisplay->getWidth() / 800.0f;
+	const Real sy = (Real)TheDisplay->getHeight() / 600.0f;
+	optionsActiveTab = tab;
+	for( Int g = 0; g < OPTIONS_TAB_COUNT; ++g )
+	{
+		const OptionsTabGroup &group = optionsTabGroups[ g ];
+		for( Int i = 0; group.windows[ i ]; ++i )
+		{
+			GameWindow *win = findOptionsWindow( group.windows[ i ] );
+			if( !win )
+				continue;
+			const ICoord2D home = optionsHomePosition( win );
+			if( g == tab )
+			{
+				win->winSetPosition( home.x + optionsContentShift + (Int)( group.dx * sx ), home.y + (Int)( group.dy * sy ) );
+				win->winHide( FALSE );
+			}
+			else
+			{
+				win->winSetPosition( home.x + optionsContentShift, home.y );
+				win->winHide( TRUE );
+			}
+		}
+		// the active tab shows by its text colour (the stock buttons have no
+		// "selected" image to show it with)
+		GameWindow *tabButton = TheWindowManager->winGetWindowFromId( nullptr, optionsTabID[ g ] );
+		if( tabButton )
+		{
+			const Color text = g == tab ? GameMakeColor( 255, 220, 0, 255 ) : GameMakeColor( 255, 255, 255, 255 );
+			tabButton->winSetEnabledTextColors( text, GameMakeColor( 0, 0, 0, 255 ) );
+		}
+	}
+}
+
+// the group's title: the static text on its parent's top row
+static UnicodeString optionsGroupTitle( const char *parentName )
+{
+	GameWindow *parent = findOptionsWindow( parentName );
+	if( !parent )
+		return UnicodeString::TheEmptyString;
+	for( GameWindow *child = parent->winGetChild(); child; child = child->winGetNext() )
+	{
+		Int x, y;
+		child->winGetPosition( &x, &y );
+		if( BitIsSet( child->winGetStyle(), GWS_STATIC_TEXT ) && y <= 2 )
+		{
+			const AsciiString &label = child->winGetInstanceData()->m_textLabelString;
+			if( label.isNotEmpty() )
+				return TheGameText->fetch( label );
+			return GadgetStaticTextGetText( child );
+		}
+	}
+	return UnicodeString::TheEmptyString;
+}
+
+static void layoutOptionsMenuForTouch()
+{
+	GameWindow *root = findOptionsWindow( "OptionsMenuParent" );
+	GameWindow *frame = findOptionsWindow( "OptionsMenuParentOld" );
+	GameWindow *back = findOptionsWindow( "ButtonBack" );
+	GameWindow *video = findOptionsWindow( "VideoParent" );
+	if( !root || !frame || !back || !video )
+		return;
+
+	const Real sy = (Real)TheDisplay->getHeight() / 600.0f;
+	Int rootX, rootY, frameX, frameY, frameW, frameH, videoX, videoY;
+	root->winGetScreenPosition( &rootX, &rootY );
+	frame->winGetScreenPosition( &frameX, &frameY );
+	frame->winGetSize( &frameW, &frameH );
+	video->winGetScreenPosition( &videoX, &videoY );
+
+	// --- the window frame grows to the left by a tab column; its content (and the
+	//     SEE_THRU parent around it, which clips its children) stays where it was
+	const Real sx = (Real)TheDisplay->getWidth() / 800.0f;
+	const Int column = (Int)( 120.0f * sx );
+	GameWindow *growing[] = { root, frame };
+	for( Int k = 0; k < 2; ++k )
+	{
+		GameWindow *win = growing[ k ];
+		const ICoord2D home = optionsHomePosition( win );
+		static std::map<GameWindow *, ICoord2D> homeSize;
+		if( homeSize.find( win ) == homeSize.end() )
+		{
+			ICoord2D size;
+			win->winGetSize( &size.x, &size.y );
+			homeSize[ win ] = size;
+		}
+		// root is moved relative to its own parent, frame relative to root (which
+		// already moved left by the column: keep frame's left edge on root's)
+		win->winSetPosition( k == 0 ? home.x - column : home.x, home.y );
+		win->winSetSize( homeSize[ win ].x + column, homeSize[ win ].y );
+		for( GameWindow *child = win->winGetChild(); child; child = child->winGetNext() )
+		{
+			if( child == frame )
+				continue;
+			const ICoord2D childHome = optionsHomePosition( child );
+			child->winSetPosition( childHome.x + column, childHome.y );
+		}
+	}
+	optionsContentShift = column;
+	frame->winGetScreenPosition( &frameX, &frameY );
+	root = frame;
+	rootX = frameX;
+	rootY = frameY;
+
+	const Int gap = (Int)( 8.0f * sy );
+	const Int tabW = column - 2 * gap;
+	const Int tabH = (Int)( 64.0f * sy );   // two lines: the titles are "XXX OPTIONS"
+	for( Int g = 0; g < OPTIONS_TAB_COUNT && tabW > 0; ++g )
+	{
+		AsciiString name;
+		name.format( "OptionsMenu.wnd:ButtonTab%d", g );
+		optionsTabID[ g ] = TheNameKeyGenerator->nameToKey( name );
+		if( TheWindowManager->winGetWindowFromId( nullptr, optionsTabID[ g ] ) )
+			continue;   // already made for this layout
+
+		WinInstanceData instData;
+		instData.init();
+		BitSet( instData.m_style, GWS_PUSH_BUTTON | GWS_MOUSE_TRACK );
+		// a label creates the button's display string (set to the real title below)
+		instData.m_textLabelString = "Tab";
+
+		GameWindow *tab = TheWindowManager->gogoGadgetPushButton( root,
+			WIN_STATUS_ENABLED | WIN_STATUS_IMAGE,
+			gap, videoY - rootY + g * ( tabH + gap ), tabW, tabH,
+			&instData, back->winGetFont(), TRUE );
+		if( !tab )
+			continue;
+		tab->winSetWindowId( optionsTabID[ g ] );
+		// the label goes through the gadget's own system callback: set it before
+		// the callback is replaced to route the clicks to OptionsMenuSystem
+		GadgetButtonSetText( tab, optionsGroupTitle( optionsTabGroups[ g ].header ) );
+		tab->winSetSystemFunc( OptionsMenuSystem );
+		tab->winSetDrawFunc( back->winGetDrawFunc() );
+		// look like the stock buttons (the gadget factory does not take draw data)
+		WinInstanceData *tabData = tab->winGetInstanceData();
+		const WinInstanceData *backData = back->winGetInstanceData();
+		for( Int i = 0; i < MAX_DRAW_DATA; ++i )
+		{
+			tabData->m_enabledDrawData[ i ] = backData->m_enabledDrawData[ i ];
+			tabData->m_disabledDrawData[ i ] = backData->m_disabledDrawData[ i ];
+			tabData->m_hiliteDrawData[ i ] = backData->m_hiliteDrawData[ i ];
+		}
+		tabData->m_enabledText = backData->m_enabledText;
+		tabData->m_disabledText = backData->m_disabledText;
+		tabData->m_hiliteText = backData->m_hiliteText;
+	}
+
+	// --- the action buttons in a column, bottom-right of the window, Back lowest
+	const char *actions[] = { "ButtonDefaults", "ButtonExtras", "ButtonAccept", "ButtonBack" };
+	const Int numActions = sizeof( actions ) / sizeof( actions[ 0 ] );
+	const ICoord2D backHome = optionsHomePosition( back );
+	Int backW, backH;
+	back->winGetSize( &backW, &backH );
+	for( Int i = 0; i < numActions; ++i )
+	{
+		GameWindow *button = findOptionsWindow( actions[ i ] );
+		if( !button )
+			continue;
+		optionsHomePosition( button );
+		if( button != back && !button->winGetEnabledImage( 0 ) )
+		{
+			// the runtime-made Extras button: give it the stock button look
+			WinInstanceData *data = button->winGetInstanceData();
+			const WinInstanceData *backData = back->winGetInstanceData();
+			for( Int k = 0; k < MAX_DRAW_DATA; ++k )
+			{
+				data->m_enabledDrawData[ k ] = backData->m_enabledDrawData[ k ];
+				data->m_disabledDrawData[ k ] = backData->m_disabledDrawData[ k ];
+				data->m_hiliteDrawData[ k ] = backData->m_hiliteDrawData[ k ];
+			}
+			data->m_enabledText = backData->m_enabledText;
+			data->m_disabledText = backData->m_disabledText;
+			data->m_hiliteText = backData->m_hiliteText;
+			button->winSetFont( back->winGetFont() );
+			button->winSetDrawFunc( back->winGetDrawFunc() );
+		}
+		Int px = 0, py = 0;
+		if( GameWindow *parent = button->winGetParent() )
+			parent->winGetScreenPosition( &px, &py );
+		Int bx, by;
+		back->winGetParent()->winGetScreenPosition( &bx, &by );
+		const Int screenY = by + backHome.y - ( numActions - 1 - i ) * ( backH + gap );
+		button->winSetPosition( bx + backHome.x + optionsContentShift - px, screenY - py );
+		button->winSetSize( backW, backH );
+	}
+
+	showOptionsTab( optionsActiveTab );
+}
+
+static Bool handleOptionsTabClick( Int controlID )
+{
+	for( Int g = 0; g < OPTIONS_TAB_COUNT; ++g )
+	{
+		if( controlID == (Int)optionsTabID[ g ] )
+		{
+			showOptionsTab( g );
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+#endif
+
 void OptionsMenuInit( WindowLayout *layout, void *userData )
 {
 	ignoreSelected = TRUE;
@@ -1429,6 +1695,10 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 	}
 
 
+#if defined(__ANDROID__)
+	layoutOptionsMenuForTouch();
+#endif
+
 	TheWindowManager->winSetModal(parent);
 	ignoreSelected = FALSE;
 }
@@ -1547,7 +1817,13 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 			// (OptionsMenu.wnd in WindowZH.big has no ButtonExtras, so we add it at runtime)
 			{
 				GameWindow *backBtn = TheWindowManager->winGetWindowFromId(window, buttonBack);
-				if (backBtn) {
+				// GWM_CREATE arrives twice (the root and OptionsMenuParent both use this
+				// callback): make the button only once. Its window comes from the repo's
+				// GeneralsZH/Data, not the game archives: without the file pushing the
+				// menu crashed (winCreateLayout returns null), so no file, no button.
+				if (backBtn && TheFileSystem->doesFileExist("Window\\Menus\\ExtrasMenu.wnd") &&
+						!TheWindowManager->winGetWindowFromId(backBtn->winGetParent(),
+						TheNameKeyGenerator->nameToKey("OptionsMenu.wnd:ButtonExtras"))) {
 					WinInstanceData instData;
 					instData.init();
 					BitSet(instData.m_style, GWS_PUSH_BUTTON | GWS_MOUSE_TRACK);
@@ -1690,6 +1966,11 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 			{
 				TheShell->push( "Menus/ExtrasMenu.wnd" );
 			}
+#if defined(__ANDROID__)
+			else if ( handleOptionsTabClick( controlID ) )
+			{
+			}
+#endif
 			else if(controlID == checkDrawAnchorID )
       {
         if( GadgetCheckBoxIsChecked( control ) )
