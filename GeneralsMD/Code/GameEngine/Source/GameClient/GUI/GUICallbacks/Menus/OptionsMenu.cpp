@@ -1147,7 +1147,7 @@ static void drawOptionsTab( GameWindow *window, WinInstanceData *instData )
 	{
 		UnsignedByte r, g, b, a;
 		GameGetColorComponents( fill, &r, &g, &b, &a );
-		fill = GameMakeColor( r / 2, g / 2, b / 2, a );
+		fill = GameMakeColor( r / 3, g / 3, b / 3, (UnsignedByte)MIN( 255, a + 60 ) );
 	}
 	const Color border = frameData.borderColor;
 	// the tab ends exactly where the frame starts; the frame leaves its left edge
@@ -1307,9 +1307,16 @@ static void layoutOptionsMenuForTouch()
 		++slot;
 	}
 
-	// --- the tabs, left of the frame and touching it, from its top edge down
+	// --- the tabs, left of the frame and touching it, from the line under the
+	//     window title down
+	Int tabsTop = optionsOrigin.y;
+	if( GameWindow *titleLine = findOptionsWindow( "Line" ) )
+	{
+		Int lx;
+		titleLine->winGetScreenPosition( &lx, &tabsTop );
+	}
 	const Int tabW = (Int)( tabColumn * optionsScale );
-	const Int tabH = (Int)( 48.0f * sy * optionsScale );
+	const Int tabH = (Int)( 72.0f * sy * optionsScale );   // finger-sized
 	const Int tabGap = (Int)( 6.0f * sy * optionsScale );
 	UnicodeString titles[ OPTIONS_TAB_COUNT ];
 	for( Int g = 0; g < OPTIONS_TAB_COUNT; ++g )
@@ -1340,7 +1347,7 @@ static void layoutOptionsMenuForTouch()
 			tab->winSetSystemFunc( OptionsMenuSystem );
 			tab->winSetDrawFunc( drawOptionsTab );
 		}
-		setOptionsScreenRect( tab, newLeft, optionsOrigin.y + g * ( tabH + tabGap ), tabW, tabH );
+		setOptionsScreenRect( tab, newLeft, tabsTop + g * ( tabH + tabGap ), tabW, tabH );
 	}
 
 	showOptionsTab( optionsActiveTab );
