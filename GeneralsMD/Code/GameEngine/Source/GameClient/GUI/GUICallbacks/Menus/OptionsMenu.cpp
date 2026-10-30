@@ -56,6 +56,7 @@
 #include "GameClient/GadgetComboBox.h"
 #include "GameClient/GadgetRadioButton.h"
 #include "GameClient/GadgetSlider.h"
+#include "GameClient/GameFont.h"
 
 #include <map>
 #include <algorithm>
@@ -1077,6 +1078,101 @@ static GameWindow *findOptionsGroupHeader( const char *parentName )
 	return nullptr;
 }
 
+// Finger-sized combo boxes: their font as big as the labels', the boxes 1.5x
+// taller (growOptionsCombos). Fonts are compared on screen: the WND point sizes
+// are scaled to the resolution when the window is loaded.
+static const char *const optionsComboNames[] = { "ComboBoxResolution", "ComboBoxDetail", "ComboBoxOnlineIP", "ComboBoxIP" };
+static const Int OPTIONS_COMBO_COUNT = sizeof( optionsComboNames ) / sizeof( optionsComboNames[ 0 ] );
+
+// win's font face at the size of like's font
+static void setOptionsWindowFontSize( GameWindow *win, GameWindow *like )
+{
+	GameFont *font = win ? win->winGetFont() : nullptr;
+	const GameFont *likeFont = like ? like->winGetFont() : nullptr;
+	if( !font || !likeFont || font->pointSize == likeFont->pointSize )
+		return;
+	if( GameFont *sized = TheFontLibrary->getFont( font->nameString, likeFont->pointSize, font->bold ) )
+		win->winSetFont( sized );
+}
+
+// the window title, "OPTIONS"
+static GameWindow *findOptionsTitle()
+{
+	GameWindow *frame = findOptionsWindow( "OptionsMenuParentOld" );
+	for( GameWindow *child = frame ? frame->winGetChild() : nullptr; child; child = child->winGetNext() )
+	{
+		if( BitIsSet( child->winGetStyle(), GWS_STATIC_TEXT ) && child->winGetInstanceData()->m_textLabelString == "GUI:Options" )
+			return child;
+	}
+	return nullptr;
+}
+
+// before the combo boxes are filled: a list row takes its height from the font
+// when the entry is added
+static void setOptionsTouchFonts()
+{
+	GameWindow *label = findOptionsWindow( "ResolutionLabel" );   // Arial 14, the combo boxes' 10
+	for( Int c = 0; c < OPTIONS_COMBO_COUNT; ++c )
+		setOptionsWindowFontSize( findOptionsWindow( optionsComboNames[ c ] ), label );
+	// the title (Generals 20) at the buttons' size (Generals 15): 3/4
+	setOptionsWindowFontSize( findOptionsTitle(), findOptionsWindow( "ButtonBack" ) );
+}
+
+static void shiftOptionsHome( GameWindow *win, Int dy )
+{
+	std::map<GameWindow *, OptionsHomeRect>::iterator it = optionsHome.find( win );
+	if( it != optionsHome.end() )
+		it->second.y += dy;
+	for( GameWindow *child = win->winGetChild(); child; child = child->winGetNext() )
+		shiftOptionsHome( child, dy );
+}
+
+// In stock rects (once per window set): each combo box 1.5x taller with a square
+// drop-down button, whatever is below it in its group moves down by the same,
+// what stands beside it moves down half that, and the group grows
+static void growOptionsCombos()
+{
+	std::vector<std::pair<GameWindow *, Int> > grownRows;   // (group, stock top) already made room for
+	for( Int c = 0; c < OPTIONS_COMBO_COUNT; ++c )
+	{
+		GameWindow *combo = findOptionsWindow( optionsComboNames[ c ] );
+		GameWindow *parent = combo ? combo->winGetParent() : nullptr;
+		if( !parent || optionsHome.find( combo ) == optionsHome.end() || optionsHome.find( parent ) == optionsHome.end() )
+			continue;
+		OptionsHomeRect &cr = optionsHome[ combo ];
+		const Int top = cr.y;
+		const Int bottom = cr.y + cr.h;
+		const Int extra = cr.h / 2;
+		cr.h += extra;
+
+		const OptionsHomeRect box = { cr.x, cr.y, cr.w - cr.h, cr.h };
+		const OptionsHomeRect button = { cr.x + cr.w - cr.h, cr.y, cr.h, cr.h };
+		const OptionsHomeRect list = { cr.x, cr.y, cr.w, cr.h };   // hidden; sized on opening
+		if( GameWindow *win = GadgetComboBoxGetEditBox( combo ) )
+			optionsHome[ win ] = box;
+		if( GameWindow *win = GadgetComboBoxGetDropDownButton( combo ) )
+			optionsHome[ win ] = button;
+		if( GameWindow *win = GadgetComboBoxGetListBox( combo ) )
+			optionsHome[ win ] = list;
+
+		const std::pair<GameWindow *, Int> row( parent, top );
+		if( std::find( grownRows.begin(), grownRows.end(), row ) != grownRows.end() )
+			continue;
+		grownRows.push_back( row );
+		for( GameWindow *sibling = parent->winGetChild(); sibling; sibling = sibling->winGetNext() )
+		{
+			std::map<GameWindow *, OptionsHomeRect>::iterator it = optionsHome.find( sibling );
+			if( sibling == combo || it == optionsHome.end() )
+				continue;
+			if( it->second.y >= bottom )
+				shiftOptionsHome( sibling, extra );
+			else if( it->second.y >= top && !BitIsSet( sibling->winGetStyle(), GWS_COMBO_BOX ) )
+				shiftOptionsHome( sibling, extra / 2 );
+		}
+		optionsHome[ parent ].h += extra;
+	}
+}
+
 static UnicodeString optionsGroupTitle( const char *parentName )
 {
 	GameWindow *header = findOptionsGroupHeader( parentName );
@@ -1237,6 +1333,7 @@ static void layoutOptionsMenuForTouch()
 			ph.h -= crop;
 			optionsHeaderCrop[ g ] = crop;
 		}
+		growOptionsCombos();
 	}
 	for( Int g = 0; g < OPTIONS_TAB_COUNT; ++g )
 	{
@@ -1484,6 +1581,10 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
   sliderParticleCap = TheWindowManager->winGetWindowFromId( nullptr, sliderParticleCapID );
 
 	WinAdvancedDisplay->winHide(TRUE);
+
+#if defined(__ANDROID__)
+	setOptionsTouchFonts();
+#endif
 
 	Color color =  GameMakeColor(255,255,255,255);
 
