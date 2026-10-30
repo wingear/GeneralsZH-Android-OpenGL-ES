@@ -51,6 +51,7 @@
 #include "GameClient/View.h"
 #include "GameClient/Display.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/Shell.h"
 #include "GameClient/ControlBarMobileLayout.h"
 #include "GameLogic/GameLogic.h"
 #include <SDL3/SDL.h>
@@ -223,12 +224,17 @@ const Uint64 SELECT_HOLD_MS = 250;     // удержание второго та
 const float DOUBLE_TAP_RADIUS_PX = 64.0f;
 const float TAP_DEAD_ZONE_PX = 8.0f;   // jitter below this keeps a tap a tap
 
-// Панорама разрешена только в реальной партии (не в shell-меню, где камерой
-// правят скрипты) и только если жест начался НЕ над окном интерфейса.
+// Панорама и pinch-зум разрешены только в реальной партии и только если жест
+// начался НЕ над окном интерфейса. Не в shell-меню и не в катсценах: там камерой
+// правят скрипты — они отключают ввод и включают леттербокс (мышь движок так же
+// не пускает), а зум пальцами срывал облёт и показывал край карты.
 bool gxWorldPanAllowed()
 {
 	return TheTacticalView != nullptr && TheGameLogic != nullptr &&
-	       TheGameLogic->isInGame() && !TheGameLogic->isInShellGame();
+	       TheGameLogic->isInGame() && !TheGameLogic->isInShellGame() &&
+	       !(TheShell != nullptr && TheShell->isShellActive()) &&
+	       (TheInGameUI == nullptr || TheInGameUI->getInputEnabled()) &&
+	       (TheDisplay == nullptr || !TheDisplay->isLetterBoxed());
 }
 
 // Активен ли режим размещения здания (выбрано в панели строительства).
@@ -277,9 +283,11 @@ bool gxPointOverBoxButton(float px, float py, int winW, int winH)
 
 // Панорама «точка мира остаётся под пальцем»: обе позиции пальца проецируются
 // на террейн, камера смещается на разницу. Точное 1:1 на любом зуме.
+// Проверка разрешения здесь, а не только на входе в жест: PAN2 после отпуска
+// одного пальца переходит в PANNING, и тот сдвигал камеру меню/катсцены.
 void gxPanBetween(float fromXpx, float fromYpx, float toXpx, float toYpx, int winW, int winH)
 {
-	if (TheTacticalView == nullptr || TheDisplay == nullptr || winW <= 0 || winH <= 0)
+	if (!gxWorldPanAllowed() || TheDisplay == nullptr || winW <= 0 || winH <= 0)
 		return;
 	const float sx = (float)TheDisplay->getWidth() / (float)winW;
 	const float sy = (float)TheDisplay->getHeight() / (float)winH;
