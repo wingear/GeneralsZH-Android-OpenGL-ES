@@ -271,6 +271,9 @@ public:
 
 	static void					Set_MSAA_Mode(MultiSampleModeEnum mode);
 	static MultiSampleModeEnum Get_MSAA_Mode();
+	// GeneralsX @feature Android: anti-aliasing done by the GLES backend on the frame's
+	// render target, switchable at runtime (MSAA samples, 0 = off; or FXAA)
+	static void					Set_Backend_Anti_Aliasing(int msaaSamples, bool fxaa);
 
 	static void					Set_Mesh_Draw_Mode (MeshDrawModeEnum mode)	{ MeshDrawMode = mode; }
 	static MeshDrawModeEnum Get_Mesh_Draw_Mode ()								{ return (MeshDrawMode); }

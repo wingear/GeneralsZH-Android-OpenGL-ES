@@ -807,6 +807,11 @@ void W3DDrawMapPreview( GameWindow *window, WinInstanceData *instData)
 
 void drawSkinnyBorder( Int x, Int y, Int width, Int height)
 {
+	// GeneralsX @performance Codex 03/11/2026 Submit the tiled map frame as
+	// a batch instead of uploading the dynamic vertex pool for every five-pixel tile.
+	const Bool ownBatch = !TheDisplay->isBatching();
+	if( ownBatch )
+		TheDisplay->beginBatch();
 
 	enum
 	{
@@ -946,6 +951,9 @@ void drawSkinnyBorder( Int x, Int y, Int width, Int height)
 	TheDisplay->drawImage(image1,
 												 x, y, x + size, y + size );
 
+
+	if( ownBatch )
+		TheDisplay->endBatch();
 
 }
 

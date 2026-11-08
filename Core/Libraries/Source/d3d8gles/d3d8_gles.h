@@ -19,6 +19,13 @@ class GXTexture;
 // захват кадра, удаление текстур): gx_apply_state сбрасывает свои applied-тени.
 extern bool g_gxBufBindDirty;
 extern bool g_gxTexBindDirty;
+// Сглаживание (GX_SetAntiAliasing / GX_SetMainRenderTarget, вызывает DX8Wrapper):
+// MSAA только у основного оффскрин-таргета кадра (пилларбокс), на Mali — тайловое
+// EXT_multisampled_render_to_texture; FXAA — шейдером в композите этого таргета на экран.
+class GXTexture;
+extern GXTexture *g_gxMainRt;
+extern int g_gxMsaaSamples;   // 0/1 = выкл, иначе желаемое число сэмплов
+extern bool g_gxFxaa;
 
 // Перф-телеметрия кадра (обнуляет Present): куда уходит время тяжёлых сцен.
 extern size_t g_gxUploadBytes;     // байты glBufferData буферов за кадр (вкл. scratch UP)
@@ -114,6 +121,7 @@ public:
 	int gx_format() const { return m_levels.empty() ? 0 : (int)m_levels[0]->m_desc.Format; }
 	uint32_t gx_uploaded() const { return m_uploadedMask; }
 	GLuint gx_ensure_rt();              // FBO с этой текстурой как color attachment (render-to-texture)
+	void gx_release_rt();               // снести FBO+depth (текстура остаётся), следующий ensure пересоздаст
 
 private:
 	std::atomic<LONG> m_ref{1};
@@ -121,6 +129,7 @@ private:
 	GLuint m_gl = 0;
 	GLuint m_fbo = 0;           // render-to-texture (Pillarbox и др.)
 	GLuint m_depthRbo = 0;
+	int m_fboSamples = 0;       // MSAA-сэмплы, с которыми собран m_fbo (0 = без MSAA)
 	uint32_t m_dirtyMask = 0;   // уровни, не выгруженные из-за чужого потока (флаш на bind в G2)
 	uint32_t m_uploadedMask = 0;   // какие уровни реально доехали до GL
 	GLint m_appliedMaxLevel = 0;
@@ -403,6 +412,12 @@ private:
 	int m_fpsFrames = 0;
 	int m_fpsValue = 0;
 	GLuint m_scratchVBO = 0, m_scratchIBO = 0;   // для Draw*UP
+	// --- FXAA: композит основного таргета на экран своим шейдером ---
+	bool gx_try_fxaa_composite(D3DPRIMITIVETYPE type, UINT primCount, const void *data, UINT stride);
+	bool gx_ensure_fxaa_program();
+	GLuint m_fxaaProg = 0;
+	bool m_fxaaFailed = false;
+	GLint m_fxaaLocTex = -1, m_fxaaLocRcp = -1;
 	// --- форензик-дамп draw-состояний: файл-флаг <internal>/gx_diag.txt (число
 	// кадров), дамп в <internal>/gx_drawdump.txt; поллинг из Present ---
 	void gx_diag_poll();

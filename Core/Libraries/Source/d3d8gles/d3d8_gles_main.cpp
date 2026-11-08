@@ -114,6 +114,23 @@ HRESULT GXDirect3D8::CreateDevice(UINT, D3DDEVTYPE, HWND hwnd, DWORD,
 	return D3D_OK;
 }
 
+// Сглаживание — расширение поверх D3D8, его зовёт DX8Wrapper (dlsym; у других
+// бэкендов этих символов нет). Основной таргет — оффскрин-текстура кадра
+// (пилларбокс): MSAA собирается только для неё, FXAA — в её выводе на экран.
+extern "C" __attribute__((visibility("default")))
+void GX_SetMainRenderTarget(IDirect3DTexture8 *tex)
+{
+	g_gxMainRt = static_cast<GXTexture *>(tex);
+}
+
+extern "C" __attribute__((visibility("default")))
+void GX_SetAntiAliasing(int msaaSamples, int fxaa)
+{
+	g_gxMsaaSamples = msaaSamples > 1 ? msaaSamples : 0;
+	g_gxFxaa = fxaa != 0;
+	GXLOG("anti-aliasing: MSAA %d, FXAA %d", g_gxMsaaSamples, (int)g_gxFxaa);
+}
+
 extern "C" __attribute__((visibility("default")))
 IDirect3D8 *WINAPI Direct3DCreate8(UINT sdkVersion)
 {

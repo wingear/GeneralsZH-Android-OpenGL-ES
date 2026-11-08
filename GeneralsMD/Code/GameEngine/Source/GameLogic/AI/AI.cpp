@@ -26,6 +26,7 @@
 // The Artificial Intelligence system
 // Author: Michael S. Booth, November 2000
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/MobileFrameProfile.h"
 
 #include "Common/CRCDebug.h"
 #include "Common/GameState.h"
@@ -593,6 +594,7 @@ static void priorityFunc(Object *obj, void *userData)
 Object *AI::findClosestEnemy( const Object *me, Real range, UnsignedInt qualifiers,
 														 const AttackPriorityInfo *info, PartitionFilter *optionalFilter)
 {
+	MobileFrameProfile::Scope profileTarget( MobileFrameProfile::TargetSearch );
 
 	if ((qualifiers & CAN_ATTACK) && !me->isAbleToAttack())
 	{

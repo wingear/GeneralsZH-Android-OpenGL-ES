@@ -64,6 +64,12 @@ namespace ControlBarMobileLayout
 
 	/// hang the general's power shortcut bar (its own layout) next to the command column
 	void applySpecialPowerShortcut( GameWindow *parent );
+	/// Reset per-match entry state and arm it only when the HUD is shown.
+	void resetCommandEntry();
+	void prepareCommandEntry( Bool animated );
+	/// Synchronize the one-time command entry with the shortcut animation.
+	void beginCommandEntry( GameWindow *shortcut, Bool animated );
+	void beginCommandEntryWithoutShortcut( Int restY, Bool animated );
 
 	/// put the build tooltip (ControlBarPopupDescription.wnd) next to the button it describes
 	void placeBuildTooltip( GameWindow *tooltip, GameWindow *anchor );

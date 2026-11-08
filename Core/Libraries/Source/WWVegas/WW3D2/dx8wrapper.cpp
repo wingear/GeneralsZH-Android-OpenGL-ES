@@ -149,8 +149,56 @@ bool DX8Wrapper::GetWindowSize(int& outW, int& outH, float& outDensity)
 	return s_getWindowSize && s_getWindowSize(outW, outH, outDensity);
 }
 
+// GeneralsX @feature Android anti-aliasing: the GLES backend antialiases the
+// pillarbox render target (MSAA in tile memory, or FXAA when it is put on
+// screen). It exports these calls; other D3D8 libraries do not have them.
+extern HINSTANCE D3D8Lib;
+
+static void Set_Backend_Main_Render_Target(IDirect3DTexture8 *tex)
+{
+	typedef void (*SetMainRenderTargetFn)(IDirect3DTexture8 *);
+	static SetMainRenderTargetFn fn = nullptr;
+	static bool looked = false;
+	if (!looked && D3D8Lib) {
+		looked = true;
+		fn = (SetMainRenderTargetFn)GetProcAddress(D3D8Lib, "GX_SetMainRenderTarget");
+	}
+	if (fn) fn(tex);
+}
+
+void DX8Wrapper::Set_Backend_Anti_Aliasing(int msaaSamples, bool fxaa)
+{
+	typedef void (*SetAntiAliasingFn)(int, int);
+	static SetAntiAliasingFn fn = nullptr;
+	static bool looked = false;
+	if (!looked && D3D8Lib) {
+		looked = true;
+		fn = (SetAntiAliasingFn)GetProcAddress(D3D8Lib, "GX_SetAntiAliasing");
+	}
+	if (fn) fn(msaaSamples, fxaa ? 1 : 0);
+}
+
+// GeneralsX @performance Codex 03/11/2026 Separate the obscured 3D background
+// from the GUI render target; do not resize the window, input space or saved settings.
+static IDirect3DTexture8 *s_menuBackgroundTex = nullptr;
+static IDirect3DSurface8 *s_menuBackgroundSurf = nullptr;
+static IDirect3DSurface8 *s_menuBackgroundDepth = nullptr;
+static int s_menuBackgroundW = 0, s_menuBackgroundH = 0;
+static bool s_menuBackgroundFailed = false;
+
+static void Cleanup_Menu_Background()
+{
+	if( s_menuBackgroundSurf ) { s_menuBackgroundSurf->Release(); s_menuBackgroundSurf = nullptr; }
+	if( s_menuBackgroundDepth ) { s_menuBackgroundDepth->Release(); s_menuBackgroundDepth = nullptr; }
+	if( s_menuBackgroundTex ) { s_menuBackgroundTex->Release(); s_menuBackgroundTex = nullptr; }
+	s_menuBackgroundW = s_menuBackgroundH = 0;
+	s_menuBackgroundFailed = false;
+}
+
 void DX8Wrapper::Pillarbox_Cleanup()
 {
+	Cleanup_Menu_Background();
+	Set_Backend_Main_Render_Target(nullptr);
 	if (s_savedBackbuffer) { s_savedBackbuffer->Release(); s_savedBackbuffer = nullptr; }
 	if (s_savedDepth) { s_savedDepth->Release(); s_savedDepth = nullptr; }
 	if (s_depthSurf) { s_depthSurf->Release(); s_depthSurf = nullptr; }
@@ -199,6 +247,7 @@ bool DX8Wrapper::Pillarbox_Setup(int gameW, int gameH)
 		D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &s_offscreenTex);
 	if (FAILED(hr)) return false;
 	s_offscreenTex->GetSurfaceLevel(0, &s_offscreenSurf);
+	Set_Backend_Main_Render_Target(s_offscreenTex);
 
 	// Create dedicated depth stencil at game resolution
 	hr = D3DDevice->CreateDepthStencilSurface(gameW, gameH,
@@ -308,6 +357,86 @@ void DX8Wrapper::Pillarbox_End()
 	D3DDevice->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_TEX1);
 	D3DDevice->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(BV));
 	D3DDevice->SetTexture(0, nullptr);
+}
+
+bool DX8Wrapper::Menu_Background_Begin()
+{
+	if( !s_pillarboxEnabled || !s_offscreenSurf || !D3DDevice || s_menuBackgroundFailed )
+		return false;
+	const int w = MAX(1, ResolutionWidth/3), h = MAX(1, ResolutionHeight/3);
+	if( !s_menuBackgroundTex || w != s_menuBackgroundW || h != s_menuBackgroundH )
+	{
+		Cleanup_Menu_Background();
+		HRESULT hr = D3DDevice->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET,
+			D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &s_menuBackgroundTex);
+		if( SUCCEEDED(hr) ) hr = s_menuBackgroundTex->GetSurfaceLevel(0, &s_menuBackgroundSurf);
+		if( SUCCEEDED(hr) ) hr = D3DDevice->CreateDepthStencilSurface(w, h,
+			_PresentParameters.AutoDepthStencilFormat, D3DMULTISAMPLE_NONE, &s_menuBackgroundDepth);
+		if( FAILED(hr) )
+		{
+			Cleanup_Menu_Background();
+			s_menuBackgroundFailed = true;
+			return false;
+		}
+		s_menuBackgroundW = w; s_menuBackgroundH = h;
+		fprintf(stderr, "INFO: Menu background: scene=%dx%d, GUI=%dx%d\n", w,h,ResolutionWidth,ResolutionHeight);
+	}
+	// The wrapper keeps one default-target slot, so unwind before switching targets.
+	Set_Render_Target((IDirect3DSurface8 *)nullptr);
+	Set_Render_Target(s_menuBackgroundSurf, s_menuBackgroundDepth);
+	IsRenderToTexture = false;
+	D3DVIEWPORT8 vp = {0, 0, (DWORD)w, (DWORD)h, 0.0f, 1.0f};
+	Set_Viewport(&vp);
+	D3DDevice->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0, 1.0f, 0);
+	return true;
+}
+
+void DX8Wrapper::Menu_Background_End()
+{
+	Set_Render_Target((IDirect3DSurface8 *)nullptr);
+	Set_Render_Target(s_offscreenSurf, s_depthSurf);
+	IsRenderToTexture = false;
+	D3DVIEWPORT8 vp = {0, 0, (DWORD)ResolutionWidth, (DWORD)ResolutionHeight, 0.0f, 1.0f};
+	Set_Viewport(&vp);
+	// Composite into the full-size GUI target, then invalidate the direct quad state.
+	D3DDevice->SetTexture(0, s_menuBackgroundTex);
+	Set_DX8_Render_State(D3DRS_ZENABLE, FALSE);
+	Set_DX8_Render_State(D3DRS_ZWRITEENABLE, FALSE);
+	Set_DX8_Render_State(D3DRS_LIGHTING, FALSE);
+	Set_DX8_Render_State(D3DRS_ALPHABLENDENABLE, FALSE);
+	Set_DX8_Render_State(D3DRS_ALPHATESTENABLE, FALSE);
+	Set_DX8_Render_State(D3DRS_CULLMODE, D3DCULL_NONE);
+	Set_DX8_Render_State(D3DRS_FOGENABLE, FALSE);
+	Set_DX8_Render_State(D3DRS_STENCILENABLE, FALSE);
+	Set_DX8_Render_State(D3DRS_COLORWRITEENABLE, 0xF);
+	Set_DX8_Render_State(D3DRS_CLIPPING, FALSE);
+	Set_DX8_Texture_Stage_State(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+	Set_DX8_Texture_Stage_State(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+	Set_DX8_Texture_Stage_State(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+	Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+	// World passes may leave reflection/texture transforms active; the copy uses plain UVs.
+	Set_DX8_Texture_Stage_State(0, D3DTSS_TEXCOORDINDEX, 0);
+	Set_DX8_Texture_Stage_State(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+	Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+	Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+	Set_DX8_Texture_Stage_State(0, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
+	Set_DX8_Texture_Stage_State(0, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
+	DWORD filterMode = D3DTEXF_LINEAR;
+	Set_DX8_Texture_Stage_State(0, D3DTSS_MINFILTER, filterMode);
+	Set_DX8_Texture_Stage_State(0, D3DTSS_MAGFILTER, filterMode);
+
+	// D3D8 half-pixel offset: XYZRHW vertices need -0.5 for exact texel-to-pixel alignment
+	float x0 = -0.5f, y0 = -0.5f;
+	float x1 = (float)ResolutionWidth - 0.5f, y1 = (float)ResolutionHeight - 0.5f;
+	struct BV { float x, y, z, rhw; float u, v; };
+	BV quad[4] = {
+		{x0, y0, 0, 1, 0, 0}, {x1, y0, 0, 1, 1, 0},
+		{x0, y1, 0, 1, 0, 1}, {x1, y1, 0, 1, 1, 1},
+	};
+	D3DDevice->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_TEX1);
+	D3DDevice->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(BV));
+	D3DDevice->SetTexture(0, nullptr);
+	Invalidate_Cached_Render_States();
 }
 
 bool DX8Wrapper::Pillarbox_Get_Rect(int& x, int& y, int& w, int& h)

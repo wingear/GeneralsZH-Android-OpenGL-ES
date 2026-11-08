@@ -33,6 +33,7 @@
 
 #include "Common/PlayerTemplate.h"
 #include "Common/BattleHonors.h"
+#include "GameClient/SoloAchievements.h"
 #include "Common/CustomMatchPreferences.h"
 #include "Common/GameSpyMiscPreferences.h"
 #include "Common/FileSystem.h"
@@ -317,152 +318,158 @@ void BattleHonorTooltip(GameWindow *window,
 		TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonors") );
 		return;
 	}
-	Real tooltipWidth = 1.5f;
+	TheMouse->setCursorTooltip( GetBattleHonorDescription( battleHonor, extraValue ), -1, nullptr, 1.5f );
+}
+
+// GeneralsX @refactor Codex 03/11/2026 Share the original localized descriptions
+// with the achievement list so touch users do not depend on hover tooltips.
+UnicodeString GetBattleHonorDescription( int battleHonor, int extraValue )
+{
 	if (BitIsSet(battleHonor, BATTLE_HONOR_NOT_GAINED))
 	{
 		if(BitIsSet(battleHonor, BATTLE_HONOR_LOYALTY_USA))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorLoyaltyUSADisabled"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorLoyaltyUSADisabled");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_LOYALTY_CHINA))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorLoyaltyChinaDisabled"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorLoyaltyChinaDisabled");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_LOYALTY_GLA))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorLoyaltyGLADisabled"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorLoyaltyGLADisabled");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_BATTLE_TANK))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorBattleTankDisabled"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorBattleTankDisabled");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_AIR_WING))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorAirWingDisabled"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorAirWingDisabled");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_ENDURANCE))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorEnduranceDisabled"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorEnduranceDisabled");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_CAMPAIGN_USA))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorCampaignUSADisabled"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorCampaignUSADisabled");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_CAMPAIGN_CHINA))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorCampaignChinaDisabled"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorCampaignChinaDisabled");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_CAMPAIGN_GLA))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorCampaignGLADisabled"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorCampaignGLADisabled");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_BLITZ10))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorBlitzDisabled"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorBlitzDisabled");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_FAIR_PLAY))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorFairPlayDisabled"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorFairPlayDisabled");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_APOCALYPSE))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorApocalypseDisabled"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorApocalypseDisabled");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_CHALLENGE_MODE))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorCampaignChallengeDisabled"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorCampaignChallengeDisabled");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_ULTIMATE))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorUltimateDisabled"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorUltimateDisabled");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_GLOBAL_GENERAL))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorGlobalGeneralDisabled"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorGlobalGeneralDisabled");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_CHALLENGE))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorChallengeDisabled"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorChallengeDisabled");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_STREAK))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorStreakDisabled"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorStreakDisabled");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_STREAK_ONLINE))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorStreakOnlineDisabled"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorStreakOnlineDisabled");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_DOMINATION))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorDominationDisabled"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorDominationDisabled");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_DOMINATION_ONLINE))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorDominationOnlineDisabled"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorDominationOnlineDisabled");
 	}
 	else
 	{
 		if(BitIsSet(battleHonor, BATTLE_HONOR_LOYALTY_USA))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorLoyaltyUSA"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorLoyaltyUSA");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_LOYALTY_CHINA))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorLoyaltyChina"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorLoyaltyChina");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_LOYALTY_GLA))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorLoyaltyGLA"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorLoyaltyGLA");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_BATTLE_TANK))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorBattleTank"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorBattleTank");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_AIR_WING))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorAirWing"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorAirWing");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_ENDURANCE))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorEndurance"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorEndurance");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_CAMPAIGN_USA))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorCampaignUSA"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorCampaignUSA");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_CAMPAIGN_CHINA))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorCampaignChina"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorCampaignChina");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_CAMPAIGN_GLA))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorCampaignGLA"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorCampaignGLA");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_BLITZ5))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorBlitz5"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorBlitz5");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_BLITZ10))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorBlitz10"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorBlitz10");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_FAIR_PLAY))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorFairPlay"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorFairPlay");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_APOCALYPSE))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorApocalypse"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorApocalypse");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_OFFICERSCLUB))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorOfficersClub"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorOfficersClub");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_CHALLENGE_MODE))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorCampaignChallenge"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorCampaignChallenge");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_ULTIMATE))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorUltimate"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorUltimate");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_GLOBAL_GENERAL))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorGlobalGeneral"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorGlobalGeneral");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_CHALLENGE))
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorChallenge"), -1, nullptr, tooltipWidth );
+			return TheGameText->fetch("TOOLTIP:BattleHonorChallenge");
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_STREAK))
 		{
 			if (extraValue >= 1000)
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorStreak1000"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorStreak1000");
 			else if (extraValue >= 500)
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorStreak500"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorStreak500");
 			else if (extraValue >= 100)
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorStreak100"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorStreak100");
 			else if (extraValue >= 25)
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorStreak25"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorStreak25");
 			else if (extraValue >= 10)
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorStreak10"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorStreak10");
 			else if (extraValue >= 3)
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorStreak3"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorStreak3");
 			else
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorStreakDisabled"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorStreakDisabled");
 		}
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_STREAK_ONLINE))
 		{
 			if (extraValue >= 1000)
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorStreak1000Online"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorStreak1000Online");
 			else if (extraValue >= 500)
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorStreak500Online"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorStreak500Online");
 			else if (extraValue >= 100)
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorStreak100Online"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorStreak100Online");
 			else if (extraValue >= 25)
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorStreak25Online"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorStreak25Online");
 			else if (extraValue >= 10)
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorStreak10Online"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorStreak10Online");
 			else if (extraValue >= 3)
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorStreak3Online"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorStreak3Online");
 			else
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorStreakOnlineDisabled"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorStreakOnlineDisabled");
 		}
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_DOMINATION))
 		{
 			if (extraValue >= 10000)
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorDomination10000"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorDomination10000");
 			else if (extraValue >= 1000)
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorDomination1000"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorDomination1000");
 			else if (extraValue >= 500)
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorDomination500"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorDomination500");
 			else if (extraValue >= 100)
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorDomination100"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorDomination100");
 			else
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorDominationDisabled"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorDominationDisabled");
 		}
 		else if(BitIsSet(battleHonor, BATTLE_HONOR_DOMINATION_ONLINE))
 		{
 			if (extraValue >= 10000)
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorDomination10000Online"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorDomination10000Online");
 			else if (extraValue >= 1000)
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorDomination1000Online"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorDomination1000Online");
 			else if (extraValue >= 500)
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorDomination500Online"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorDomination500Online");
 			else if (extraValue >= 100)
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorDomination100Online"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorDomination100Online");
 			else
-				TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:BattleHonorDominationOnlineDisabled"), -1, nullptr, tooltipWidth );
+				return TheGameText->fetch("TOOLTIP:BattleHonorDominationOnlineDisabled");
 		}
 	}
 
+	return TheGameText->fetch("TOOLTIP:BattleHonors");
 }
-
 static Int rowsToSkip = 0;
 void ResetBattleHonorInsertion()
 {

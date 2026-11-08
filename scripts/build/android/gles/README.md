@@ -16,3 +16,10 @@ for the full walkthrough.
 
 Nothing here is machine-specific: set `ANDROID_NDK_HOME` and `BASE_APK`, and the
 rest defaults to paths inside the repository.
+
+### Versioned releases
+
+Use `RELEASE_VERSION=1.1 RELEASE_VERSION_CODE=11 ./scripts/build/android/gles/package-apk.sh`
+after rebuilding. Increase the Android version code for every release. The normal
+APK includes the project achievements layout and transition through the existing
+startup extraction manifest; it does not include retail game archives.

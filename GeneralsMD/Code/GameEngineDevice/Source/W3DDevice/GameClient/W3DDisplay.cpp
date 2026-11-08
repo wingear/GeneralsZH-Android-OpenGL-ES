@@ -34,6 +34,8 @@
 static void drawFramerateBar();
 
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
+#include "Common/MobileFrameProfile.h"
+#include "GameClient/Shell.h"
 #include <numeric>
 #include <stdlib.h>
 #include <windows.h>
@@ -51,6 +53,7 @@ static void drawFramerateBar();
 #include "Common/FramePacer.h"
 #include "Common/ThingFactory.h"
 #include "Common/GlobalData.h"
+#include "Common/OptionPreferences.h"
 #include "Common/PerfTimer.h"
 #include "Common/FileSystem.h"
 #include "Common/LocalFileSystem.h"
@@ -1058,6 +1061,18 @@ void W3DDisplay::init()
 		SDL3_ApplyWindowModeForRenderConfig(getWindowed(), getWidth(), getHeight());
 		#endif
 
+#if defined(__ANDROID__)
+		// the GLES backend antialiases the frame's render target itself (the D3D
+		// device multisampling above is not available there)
+		{
+			OptionPreferences optionPref;
+			Int msaaSamples = 0;
+			Bool fxaa = FALSE;
+			optionPref.getMobileAntiAliasing(msaaSamples, fxaa);
+			WW3D::Set_Backend_Anti_Aliasing(msaaSamples, fxaa);
+		}
+#endif
+
 		//Check if level was never set and default to setting most suitable for system.
 		if (TheGameLODManager->getStaticLODLevel() == STATIC_GAME_LOD_UNKNOWN)
 		{
@@ -1862,12 +1877,12 @@ void W3DDisplay::calculateTerrainLOD()
 		for (i=0; i<NUM_SAMPLES; i++) {
 			Int64 startTime64 = getPerformanceCounter();
 			// start render block
-			updateViews();
+			{ MobileFrameProfile::Scope profile( MobileFrameProfile::ViewsUpdate, true ); updateViews(); }
 			if (WW3D::Begin_Render( true, true, Vector3( 0.0f, 0.0f, 0.0f ) ) == WW3D_ERROR_OK)
 			{	// draw all views of the world
-				drawViews();
+				{ MobileFrameProfile::Scope profile( MobileFrameProfile::Scene ); drawViews(); }
 				// render is all done!
-				WW3D::End_Render();
+				{ MobileFrameProfile::Scope profile( MobileFrameProfile::Present ); WW3D::End_Render(); }
 			}
 			Int64 time64 = getPerformanceCounter();
 			timeForFrame = (float)((double)(time64-startTime64) / (double)(freq64));
@@ -1944,6 +1959,8 @@ void W3DDisplay::draw()
 	if (TheGlobalData->m_headless)
 		return;
 
+	// GeneralsX @performance Codex 03/11/2026 Only lower the covered shell scene.
+	const Bool reducedMenuBackground = TheShell && TheShell->isBackgroundObscured();
 	updateAverageFPS();
 	if (TheGlobalData->m_enableDynamicLOD && TheGameLogic->getShowDynamicLOD())
 	{
@@ -2080,8 +2097,8 @@ AGAIN:
 		{	//Checking if we have the device before updating views because the heightmap crashes otherwise while
 			//trying to refresh the visible terrain geometry.
 //			if(TheGlobalData->m_loadScreenRender != TRUE)
-				updateViews();
-     		TheParticleSystemManager->update();//LORENZEN AND WILCZYNSKI MOVED THIS FROM ITS NATIVE POSITION, ABOVE
+				{ MobileFrameProfile::Scope profile( MobileFrameProfile::ViewsUpdate, true ); updateViews(); }
+			{ MobileFrameProfile::Scope profile( MobileFrameProfile::ParticleUpdate ); TheParticleSystemManager->update(); }//LORENZEN AND WILCZYNSKI MOVED THIS FROM ITS NATIVE POSITION, ABOVE
                                            //FOR THE PURPOSE OF LETTING THE PARTICLE SYSTEM LOOK UP THE RENDER OBJECT"S
                                            //TRANSFORM MATRIX, WHILE IT IS STILL VALID (HAVING DONE ITS CLIENT TRANSFORMS
                                            //BUT NOT YET RESETTING TOT HE LOGICAL TRANSFORM)
@@ -2091,13 +2108,13 @@ AGAIN:
                                            //-LORENZEN
 
 
-			if (TheWaterRenderObj && TheGlobalData->m_waterType == 2)
-				TheWaterRenderObj->updateRenderTargetTextures(primaryW3DView->get3DCamera());	//do a render into each texture
+			if (!reducedMenuBackground && TheWaterRenderObj && TheGlobalData->m_waterType == 2)
+				{ MobileFrameProfile::Scope profile( MobileFrameProfile::WaterRT, true ); TheWaterRenderObj->updateRenderTargetTextures(primaryW3DView->get3DCamera()); }	//do a render into each texture
 
 			//Can't render into textures while rendering to screen so these textures need to be updated
 			//before we enter main rendering loop.
-			if (TheW3DProjectedShadowManager)
-				TheW3DProjectedShadowManager->updateRenderTargetTextures();
+			if (!reducedMenuBackground && TheW3DProjectedShadowManager)
+				{ MobileFrameProfile::Scope profile( MobileFrameProfile::ShadowRT, true ); TheW3DProjectedShadowManager->updateRenderTargetTextures(); }
 		}
 
 		// Switch to offscreen RT AFTER pre-render (shadows/water) completes, BEFORE main render.
@@ -2126,7 +2143,7 @@ AGAIN:
 					TheInGameUI->draw();
 					if( TheMouse )
 						TheMouse->draw();	//keep applying the current cursor style so it remains hidden if needed.
-					WW3D::End_Render();
+					{ MobileFrameProfile::Scope profile( MobileFrameProfile::Present ); WW3D::End_Render(); }
 					continue;
 				}
 				couldRender = true;
@@ -2135,10 +2152,13 @@ AGAIN:
 					Debug_Statistics::Record_DX8_Polys_And_Vertices(numRenderTargetPolygons,numRenderTargetVertices,ShaderClass::_PresetOpaqueShader);
 
 				// draw all views of the world
-				drawViews();
+				const Bool lowResolutionBackground = reducedMenuBackground && DX8Wrapper::Menu_Background_Begin();
+				{ MobileFrameProfile::Scope profile( MobileFrameProfile::Scene ); drawViews(); }
+				if( lowResolutionBackground )
+					DX8Wrapper::Menu_Background_End();
 
 				// draw the user interface
-				TheInGameUI->DRAW();
+				{ MobileFrameProfile::Scope profile( MobileFrameProfile::UI, true ); TheInGameUI->DRAW(); }
 
 				// end of video example code
 
@@ -2224,7 +2244,7 @@ AGAIN:
 				}
 #endif
 				// render is all done!
-				WW3D::End_Render();
+				{ MobileFrameProfile::Scope profile( MobileFrameProfile::Present ); WW3D::End_Render(); }
 			}
 			else
 			{

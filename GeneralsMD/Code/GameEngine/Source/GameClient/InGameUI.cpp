@@ -54,6 +54,7 @@
 #include "GameClient/Anim2D.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/ControlBarMobileLayout.h"
+#include "GameClient/MobileSafeArea.h"
 #include "GameClient/DisplayStringManager.h"
 #include "GameClient/Diplomacy.h"
 #include "GameClient/Eva.h"
@@ -6182,6 +6183,7 @@ void InGameUI::drawNetworkLatency(Int &x, Int &y)
 
 void InGameUI::drawRenderFps(Int &x, Int &y)
 {
+	const MobileSafeInsets safe = getMobileSafeInsets( TheDisplay->getWidth(), TheDisplay->getHeight() );
 	if (m_renderFpsRefreshMs > 0u)
 	{
 		const UnsignedInt nowMs = timeGetTime();
@@ -6217,11 +6219,11 @@ void InGameUI::drawRenderFps(Int &x, Int &y)
 	// TheSuperHackers @info at the HUD anchor this draws inline and advances x otherwise uses configured position
 	if (isAtHudAnchorPos(m_renderFpsPosition))
 	{
-		const Int drawY = kHudAnchorY + y;
+		const Int drawY = safe.top + kHudAnchorY + y;
 
-		m_renderFpsString->draw(kHudAnchorX + x, drawY, m_renderFpsColor, m_renderFpsDropColor);
+		m_renderFpsString->draw(safe.left + kHudAnchorX + x, drawY, m_renderFpsColor, m_renderFpsDropColor);
 		x += m_renderFpsString->getWidth();
-		m_renderFpsLimitString->draw(kHudAnchorX + x, drawY, m_renderFpsLimitColor, m_renderFpsDropColor);
+		m_renderFpsLimitString->draw(safe.left + kHudAnchorX + x, drawY, m_renderFpsLimitColor, m_renderFpsDropColor);
 		x += m_renderFpsLimitString->getWidth() + kHudGapPx;
 	}
 	else
@@ -6233,6 +6235,7 @@ void InGameUI::drawRenderFps(Int &x, Int &y)
 
 void InGameUI::drawSystemTime(Int &x, Int &y)
 {
+	const MobileSafeInsets safe = getMobileSafeInsets( TheDisplay->getWidth(), TheDisplay->getHeight() );
 	// current system time
 	SYSTEMTIME systemTime;
 	GetLocalTime( &systemTime );
@@ -6244,7 +6247,7 @@ void InGameUI::drawSystemTime(Int &x, Int &y)
 	// TheSuperHackers @info at the HUD anchor this draws inline and advances x otherwise uses configured position
 	if (isAtHudAnchorPos(m_systemTimePosition))
 	{
-		m_systemTimeString->draw(kHudAnchorX + x, kHudAnchorY + y, m_systemTimeColor, m_systemTimeDropColor);
+		m_systemTimeString->draw(safe.left + kHudAnchorX + x, safe.top + kHudAnchorY + y, m_systemTimeColor, m_systemTimeDropColor);
 		x += m_systemTimeString->getWidth() + kHudGapPx;
 	}
 	else
@@ -6255,6 +6258,7 @@ void InGameUI::drawSystemTime(Int &x, Int &y)
 
 void InGameUI::drawGameTime(Int &x, Int &y)
 {
+	const MobileSafeInsets safe = getMobileSafeInsets( TheDisplay->getWidth(), TheDisplay->getHeight() );
 	Int currentFrame = TheGameLogic->getFrame();
 	Int gameSeconds = (Int) (SECONDS_PER_LOGICFRAME_REAL * currentFrame );
 	Int hours = gameSeconds / 60 / 60;
@@ -6274,9 +6278,9 @@ void InGameUI::drawGameTime(Int &x, Int &y)
 	// inline with the left HUD row, after the system time
 	if (ControlBarMobileLayout::isEnabled() && isAtHudAnchorPos(m_gameTimePosition))
 	{
-		m_gameTimeString->draw(kHudAnchorX + x, kHudAnchorY + y, m_gameTimeColor, m_gameTimeDropColor);
+		m_gameTimeString->draw(safe.left + kHudAnchorX + x, safe.top + kHudAnchorY + y, m_gameTimeColor, m_gameTimeDropColor);
 		x += m_gameTimeString->getWidth();
-		m_gameTimeFrameString->draw(kHudAnchorX + x, kHudAnchorY + y, GameMakeColor(180,180,180,255), m_gameTimeDropColor);
+		m_gameTimeFrameString->draw(safe.left + kHudAnchorX + x, safe.top + kHudAnchorY + y, GameMakeColor(180,180,180,255), m_gameTimeDropColor);
 		x += m_gameTimeFrameString->getWidth() + kHudGapPx;
 		return;
 	}

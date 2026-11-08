@@ -101,9 +101,58 @@ GXTexture::~GXTexture()
 	}
 }
 
+GXTexture *g_gxMainRt = nullptr;
+int g_gxMsaaSamples = 0;
+bool g_gxFxaa = false;
+
+// EXT_multisampled_render_to_texture: MSAA живёт в тайловой памяти Mali и
+// резолвится в обычную текстуру при выгрузке тайла — почти бесплатно, а
+// текстура остаётся обычной (сэмплинг в композите, glCopyTexSubImage2D марева).
+typedef void (*GXPfnFbTex2DMs)(GLenum, GLenum, GLenum, GLuint, GLint, GLsizei);
+typedef void (*GXPfnRbStorageMs)(GLenum, GLsizei, GLenum, GLsizei, GLsizei);
+
+static int gx_msaa_samples_for(const GXTexture *tex, GXPfnFbTex2DMs &fbTex, GXPfnRbStorageMs &rbStorage)
+{
+	if (tex != g_gxMainRt || g_gxMsaaSamples < 2)
+		return 0;
+	static bool looked = false;
+	static GXPfnFbTex2DMs s_fbTex = nullptr;
+	static GXPfnRbStorageMs s_rbStorage = nullptr;
+	static GLint s_maxSamples = 0;
+	if (!looked) {
+		looked = true;
+		const char *ext = (const char *)glGetString(GL_EXTENSIONS);
+		if (ext && strstr(ext, "GL_EXT_multisampled_render_to_texture")) {
+			s_fbTex = (GXPfnFbTex2DMs)SDL_GL_GetProcAddress("glFramebufferTexture2DMultisampleEXT");
+			s_rbStorage = (GXPfnRbStorageMs)SDL_GL_GetProcAddress("glRenderbufferStorageMultisampleEXT");
+			glGetIntegerv(0x8D57 /* GL_MAX_SAMPLES_EXT */, &s_maxSamples);
+		}
+		GXLOG("MSAA: render_to_texture=%s max samples=%d", (s_fbTex && s_rbStorage) ? "yes" : "no", (int)s_maxSamples);
+	}
+	if (!s_fbTex || !s_rbStorage || s_maxSamples < 2)
+		return 0;
+	fbTex = s_fbTex;
+	rbStorage = s_rbStorage;
+	return g_gxMsaaSamples < s_maxSamples ? g_gxMsaaSamples : (int)s_maxSamples;
+}
+
+void GXTexture::gx_release_rt()
+{
+	if (m_fbo) glDeleteFramebuffers(1, &m_fbo);
+	if (m_depthRbo) glDeleteRenderbuffers(1, &m_depthRbo);
+	m_fbo = 0;
+	m_depthRbo = 0;
+	m_fboSamples = 0;
+}
+
 // FBO для render-to-texture (Pillarbox рендерит весь кадр в offscreen-текстуру).
 GLuint GXTexture::gx_ensure_rt()
 {
+	GXPfnFbTex2DMs fbTexMs = nullptr;
+	GXPfnRbStorageMs rbStorageMs = nullptr;
+	const int samples = gx_msaa_samples_for(this, fbTexMs, rbStorageMs);
+	if (m_fbo && m_fboSamples != samples)
+		gx_release_rt();   // сглаживание переключили в настройках — пересобрать
 	if (m_fbo)
 		return m_fbo;
 	if (m_levels.empty())
@@ -120,19 +169,30 @@ GLuint GXTexture::gx_ensure_rt()
 	}
 	glGenFramebuffers(1, &m_fbo);
 	glBindFramebuffer(GL_FRAMEBUFFER, m_fbo);
-	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_gl, 0);
 	glGenRenderbuffers(1, &m_depthRbo);
 	glBindRenderbuffer(GL_RENDERBUFFER, m_depthRbo);
-	glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, (GLsizei)d.Width, (GLsizei)d.Height);
+	if (samples > 1) {
+		fbTexMs(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_gl, 0, (GLsizei)samples);
+		rbStorageMs(GL_RENDERBUFFER, (GLsizei)samples, GL_DEPTH24_STENCIL8, (GLsizei)d.Width, (GLsizei)d.Height);
+	} else {
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_gl, 0);
+		glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, (GLsizei)d.Width, (GLsizei)d.Height);
+	}
 	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_depthRbo);
 	const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	g_gxTexBindDirty = true;   // биндили текстуру мимо кэша девайса
 	if (status != GL_FRAMEBUFFER_COMPLETE) {
-		GXWARN("FBO incomplete: 0x%x (%ux%u)", status, d.Width, d.Height);
+		GXWARN("FBO incomplete: 0x%x (%ux%u, %d samples)", status, d.Width, d.Height, samples);
+		gx_release_rt();
+		if (samples > 1) {
+			g_gxMsaaSamples = 0;   // драйвер не собрал MSAA — кадр без сглаживания, но живой
+			return gx_ensure_rt();
+		}
 		return 0;
 	}
-	GXLOG("render target FBO %u (%ux%u)", m_fbo, d.Width, d.Height);
+	m_fboSamples = samples;
+	GXLOG("render target FBO %u (%ux%u, %d samples)", m_fbo, d.Width, d.Height, samples);
 	return m_fbo;
 }
 

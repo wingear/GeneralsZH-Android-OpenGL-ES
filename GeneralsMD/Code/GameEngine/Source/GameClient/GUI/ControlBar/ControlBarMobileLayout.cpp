@@ -23,6 +23,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "GameClient/ControlBarMobileLayout.h"
+#include "GameClient/MobileSafeArea.h"
 
 #include "Common/NameKeyGenerator.h"
 #include "GameClient/ControlBar.h"
@@ -61,6 +62,19 @@ typedef std::map<GameWindow *, Box> BoxMap;
 
 GameWindow *s_master = nullptr;
 BoxMap s_wndBox;              ///< every window of the bar, absolute rect in WND (800x600) space
+std::vector<GameWindow *> s_panelWindows;
+GameWindow *s_commandBlocker = nullptr;
+std::vector<GameWindow *> s_commandButtons;
+Bool s_commandPanelVisible = FALSE;
+BoxMap s_commandRoots;        ///< final absolute rectangles of command subtree roots
+GameWindow *s_entryShortcut = nullptr;
+Real s_entryShortcutRestX = 0.0f;
+Bool s_entryFollowsMaster = FALSE;
+Int s_entryMasterRestY = 0;
+Bool s_commandEntryRequested = FALSE;
+Bool s_commandEntryStarted = FALSE;
+Bool s_commandEntryFinished = FALSE;
+Real s_commandSlideX = 0.0f;
 std::vector<Box> s_panels;    ///< panels drawn behind the blocks, relative to the master window
 
 // bottom-right corner the general's power shortcut bar hangs from (left of the command column)
@@ -280,6 +294,13 @@ void capture( GameWindow *master )
 	s_master = master;
 	s_wndBox.clear();
 	s_panels.clear();
+	s_panelWindows.clear();
+	s_commandButtons.clear();
+	s_commandRoots.clear();
+	s_commandSlideX = 0.0f;
+	resetCommandEntry();
+	s_commandBlocker = nullptr;
+	s_commandPanelVisible = FALSE;
 	s_haveShortcutAnchor = FALSE;
 	s_shortcutLeft = -1.0f;
 	s_cancelButton = nullptr;
@@ -305,9 +326,10 @@ void apply( GameWindow *master )
 	if( master != s_master || s_wndBox.empty() )
 		capture( master );
 
-	const Real W = (Real)TheDisplay->getWidth();
-	const Real H = (Real)TheDisplay->getHeight();
-	const Real s = H / WND_H;                              // one scale for both axes
+	const MobileSafeInsets safe = getMobileSafeInsets( TheDisplay->getWidth(), TheDisplay->getHeight() );
+	const Real W = (Real)TheDisplay->getWidth() - safe.left - safe.right;
+	const Real H = (Real)TheDisplay->getHeight() - safe.top - safe.bottom;
+	const Real s = (Real)TheDisplay->getHeight() / WND_H; // retain control sizes
 	const Real gap = std::max( 2.0f, std::floor( 4.0f * s ) );
 
 	// ControlBarScheme::init() has just put these at the rectangles of the faction
@@ -327,7 +349,7 @@ void apply( GameWindow *master )
 	for( size_t i = 0; i < sizeof( schemePlaced ) / sizeof( schemePlaced[ 0 ] ); ++i )
 	{
 		if( GameWindow *win = findWindow( schemePlaced[ i ] ) )
-			s_wndBox[ win ] = wndBoxFromScreen( win, W / WND_W, H / WND_H );
+			s_wndBox[ win ] = wndBoxFromScreen( win, (Real)TheDisplay->getWidth() / WND_W, (Real)TheDisplay->getHeight() / WND_H );
 	}
 
 	BoxMap target;
@@ -401,8 +423,8 @@ void apply( GameWindow *master )
 			rightBlocker = win;
 	}
 
-	// --- command column on the right edge, above the unit info block, with the
-	//     small buttons (options / idle worker / beacon / chat) on top
+	// --- command column on the right edge, above the unit info block; utility
+	//     buttons are placed beside the radar below
 	GameWindow *smallButtons[] = {
 		findWindow( "ControlBar.wnd:ButtonOptions" ),
 		findWindow( "ControlBar.wnd:ButtonIdleWorker" ),
@@ -423,32 +445,34 @@ void apply( GameWindow *master )
 
 	const Box smallB = wndBoxOf( smallButtons[ 0 ], 31.0f, 23.0f );
 	const Box cmdB = commands.empty() ? wndBoxOf( nullptr, 51.0f, 45.0f ) : s_wndBox[ commands[ 0 ] ];
-	const Real smallW = smallB.w * s, smallH = smallB.h * s;
+	const Real smallW = smallB.w * s * 1.75f, smallH = smallB.h * s * 1.75f;
 
 	const Real panelTop = gap;
 	const Real panelBottom = rightTop - gap;
-	const Real stripH = gap + smallH + gap;
+	const Real stripH = 0.0f;
 
 	// buttons as large as the free height allows, keeping their WND aspect
 	Real bh = ( panelBottom - panelTop - stripH - ( rows + 1 ) * gap ) / rows;
 	bh = std::min( bh, cmdB.h * s * 1.25f );
-	const Real bw = bh * cmdB.w / cmdB.h;
-	const Real colW = 2.0f * bw + 3.0f * gap;
 	const Real colH = rows * bh + ( rows + 1 ) * gap;
-
-	const Real panelW = std::max( colW, numSmall * smallW + ( numSmall + 1 ) * gap );
-	const Real panelX = W - gap - panelW;
+	// GeneralsX @feature Codex 02/11/2026 Match the information panel's left
+	// edge, keeping the command panel's right edge clear of the camera cutout.
+	const Real panelX = rightBlocker ? target[rightBlocker].x : W - gap - ( 2.0f * bh * cmdB.w / cmdB.h + 3.0f * gap );
+	Real panelRight = W - gap;
+	const MobileCutouts commandCutouts = getMobileCutouts( TheDisplay->getWidth(), TheDisplay->getHeight() );
+	for( Int i = 0; i < commandCutouts.count; ++i )
+	{
+		const MobileCutoutRect &r = commandCutouts.rects[i];
+		if( r.left > TheDisplay->getWidth() / 2 &&
+		    panelTop + safe.top < r.bottom && panelTop + colH + safe.top > r.top )
+			panelRight = std::min( panelRight, (Real)r.left - safe.left );
+	}
+	const Real panelW = std::max( 3.0f * gap + 2.0f, panelRight - panelX );
+	const Real colW = panelW;
+	const Real bw = ( colW - 3.0f * gap ) / 2.0f;
 	const Box panel = { panelX, panelTop, panelW, stripH + colH };
 	const Box column = { panelX + ( panelW - colW ) * 0.5f, panelTop + stripH, colW, colH };
 
-	const Real smallSpacing = ( panelW - numSmall * smallW ) / ( numSmall + 1 );
-	for( Int i = 0; i < numSmall; ++i )
-	{
-		if( !smallButtons[ i ] )
-			continue;
-		Box t = { panelX + smallSpacing + i * ( smallW + smallSpacing ), panelTop + gap, smallW, smallH };
-		target[ smallButtons[ i ] ] = t;
-	}
 
 	// the stock grid is 2 rows x 7 columns with odd buttons on top; transposed it
 	// becomes 7 rows x 2 columns, so each top/bottom pair becomes a left/right pair
@@ -520,16 +544,35 @@ void apply( GameWindow *master )
 			leftPanel.h += leftPanel.y - panelTopY;
 			leftPanel.y = panelTopY;
 		}
+		// GeneralsX @feature Codex 02/11/2026 Larger utility buttons in a
+		// separate vertical column outside the radar panel. Keep its background
+		// and input blocker unchanged; only the buttons themselves consume taps.
+		const Real utilityX = leftPanel.x + leftPanel.w + gap;
+		const Real utilityBottom = hud.y + hud.h;
+		const Real utilityTop = utilityBottom - numSmall * smallH - ( numSmall - 1 ) * gap;
+		for( Int i = 0; i < numSmall; ++i )
+		{
+			if( !smallButtons[i] )
+				continue;
+			Box t = { utilityX, utilityTop + i * ( smallH + gap ), smallW, smallH };
+			target[smallButtons[i]] = t;
+		}
 		s_leftPanelRight = leftPanel.x + leftPanel.w;
 	}
 	s_gap = gap;
 
 	s_panels.clear();
+	s_panelWindows.clear();
+	s_commandBlocker = centreBlocker;
+	s_commandButtons = commands;
 	GameWindow *blockers[] = { leftBlocker, centreBlocker, rightBlocker };
 	for( size_t i = 0; i < sizeof( blockers ) / sizeof( blockers[ 0 ] ); ++i )
 	{
 		if( blockers[ i ] )
+		{
 			s_panels.push_back( target[ blockers[ i ] ] );
+			s_panelWindows.push_back( blockers[ i ] );
+		}
 	}
 
 	// the "lower the bar" toggle would push the full-screen master window off the
@@ -590,9 +633,88 @@ void apply( GameWindow *master )
 
 	// --- apply: the master window covers the whole screen so every block is inside
 	//     it for hit testing; it is SEE_THRU and lets world clicks through
-	Box masterBox = { 0.0f, 0.0f, W, H };
+	for( BoxMap::iterator it = target.begin(); it != target.end(); ++it )
+	{
+		it->second.x += safe.left;
+		it->second.y += safe.top;
+	}
+	for( size_t i = 0; i < s_panels.size(); ++i )
+	{
+		s_panels[i].x += safe.left;
+		s_panels[i].y += safe.top;
+	}
+	s_shortcutRight += safe.left;
+	s_shortcutBottom += safe.top;
+	s_leftPanelRight += safe.left;
+
+	// GeneralsX @bugfix Codex 02/11/2026 Avoid only the camera's actual bounds.
+	// Move each intersecting panel and all its controls together, preserving
+	// hit regions and the corner spacing of panels that do not intersect it.
+	const Int screenW = TheDisplay->getWidth(), screenH = TheDisplay->getHeight();
+	const MobileCutouts cutouts = getMobileCutouts( screenW, screenH );
+	for( size_t p = 0; p < s_panels.size(); ++p )
+	{
+		Box &panelBox = s_panels[p];
+		for( Int c = 0; c < cutouts.count; ++c )
+		{
+			const MobileCutoutRect &r = cutouts.rects[c];
+			if( panelBox.x >= r.right || panelBox.x + panelBox.w <= r.left ||
+			    panelBox.y >= r.bottom || panelBox.y + panelBox.h <= r.top )
+				continue;
+			Real dx = 0, dy = 0;
+			if( r.left + r.right < screenW / 2 )
+				dx = r.right - panelBox.x;
+			else if( r.left + r.right > screenW * 3 / 2 )
+				dx = r.left - ( panelBox.x + panelBox.w );
+			else if( r.top + r.bottom < screenH )
+				dy = r.bottom - panelBox.y;
+			else
+				dy = r.top - ( panelBox.y + panelBox.h );
+
+			// Record anchors before moving the rectangles they refer to.
+			if( centreBlocker && target[centreBlocker].x == panelBox.x && target[centreBlocker].y == panelBox.y )
+			{
+				s_shortcutRight += dx;
+				s_shortcutBottom += dy;
+			}
+			if( leftBlocker && target[leftBlocker].x == panelBox.x && target[leftBlocker].y == panelBox.y )
+				s_leftPanelRight += dx;
+			for( BoxMap::iterator it = target.begin(); it != target.end(); ++it )
+			{
+				Box &b = it->second;
+				if( b.x >= panelBox.x - 0.5f && b.y >= panelBox.y - 0.5f &&
+				    b.x + b.w <= panelBox.x + panelBox.w + 0.5f &&
+				    b.y + b.h <= panelBox.y + panelBox.h + 0.5f )
+				{
+					b.x += dx;
+					b.y += dy;
+				}
+			}
+			panelBox.x += dx;
+			panelBox.y += dy;
+		}
+	}
+	// GeneralsX @feature Codex 02/11/2026 Keep command roots in screen space:
+	// their own horizontal entry must not inherit the master's vertical slide.
+	s_commandRoots.clear();
+	if( centreBlocker )
+	{
+		const Box &bounds = target[centreBlocker];
+		BoxMap members;
+		for( BoxMap::iterator it = target.begin(); it != target.end(); ++it )
+		{
+			const Box &b = it->second;
+			if( it->first != master && b.x >= bounds.x - 0.5f && b.y >= bounds.y - 0.5f &&
+			    b.x + b.w <= bounds.x + bounds.w + 0.5f && b.y + b.h <= bounds.y + bounds.h + 0.5f )
+				members[it->first] = b;
+		}
+		for( BoxMap::iterator it = members.begin(); it != members.end(); ++it )
+			if( members.find( it->first->winGetParent() ) == members.end() )
+				s_commandRoots[it->first] = it->second;
+	}
+	Box masterBox = { 0.0f, 0.0f, (Real)TheDisplay->getWidth(), (Real)TheDisplay->getHeight() };
 	master->winSetPosition( 0, 0 );
-	master->winSetSize( toInt( W ), toInt( H ) );
+	master->winSetSize( TheDisplay->getWidth(), TheDisplay->getHeight() );
 	placeChildren( master, masterBox, target );
 	if( TheControlBar )
 		TheControlBar->setDefaultControlBarPosition( 0, 0 );
@@ -631,6 +753,53 @@ void applySpecialPowerShortcut( GameWindow *parent )
 	parent->winSetSize( toInt( pt.w ), toInt( pt.h ) );
 	placeChildren( parent, pt, target );
 	s_shortcutLeft = pt.x;
+}
+
+// GeneralsX @bugfix Codex 03/11/2026 Selection updates during loading must
+// not consume the one-time HUD entry, including when starting another match.
+void resetCommandEntry()
+{
+	s_entryShortcut = nullptr;
+	s_entryFollowsMaster = FALSE;
+	s_commandEntryRequested = FALSE;
+	s_commandEntryStarted = FALSE;
+	s_commandEntryFinished = FALSE;
+}
+
+void prepareCommandEntry( Bool animated )
+{
+	if( !isEnabled() || s_commandEntryRequested )
+		return;
+	s_commandEntryRequested = TRUE;
+	s_commandEntryStarted = !animated;
+	s_commandEntryFinished = !animated;
+}
+
+void beginCommandEntry( GameWindow *shortcut, Bool animated )
+{
+	if( !isEnabled() || !s_commandEntryRequested || s_commandEntryStarted )
+		return;
+	s_commandEntryStarted = TRUE;
+	s_entryShortcut = shortcut;
+	if( shortcut )
+	{
+		Int x, y;
+		shortcut->winGetPosition( &x, &y );
+		s_entryShortcutRestX = (Real)x;
+	}
+	s_commandEntryFinished = !animated || !shortcut;
+}
+
+// GeneralsX @bugfix Codex 04/11/2026 A player without shortcut powers still
+// needs command-panel entry. Follow the HUD slide when no shortcut started.
+void beginCommandEntryWithoutShortcut( Int restY, Bool animated )
+{
+	if( !isEnabled() || !s_commandEntryRequested || s_commandEntryStarted )
+		return;
+	s_commandEntryStarted = TRUE;
+	s_commandEntryFinished = !animated;
+	s_entryFollowsMaster = animated;
+	s_entryMasterRestY = restY;
 }
 
 void placeBuildTooltip( GameWindow *tooltip, GameWindow *anchor )
@@ -676,7 +845,10 @@ void placeBuildTooltip( GameWindow *tooltip, GameWindow *anchor )
 	}
 	else
 	{
-		x = toInt( s_leftPanelRight ) + gap;
+		// GeneralsX @bugfix Codex 02/11/2026 Utility buttons sit outside the
+		// radar panel. Keep the tooltip beyond its anchor as well, otherwise
+		// it steals hover from the button and repeatedly opens and closes.
+		x = std::max( toInt( s_leftPanelRight ), ax + aw ) + gap;
 	}
 	tooltip->winSetPosition( x, y );
 }
@@ -712,6 +884,67 @@ void cancelPendingAction()
 
 void update()
 {
+	// Disabled actions remain visible so prerequisites can still be inspected.
+	// Hidden buttons (including hidden ancestors) do not keep an empty panel up.
+	s_commandPanelVisible = FALSE;
+	for( size_t i = 0; i < s_commandButtons.size(); ++i )
+	{
+		Bool visible = TRUE;
+		for( GameWindow *w = s_commandButtons[i]; w && w != s_master; w = w->winGetParent() )
+			if( w != s_commandBlocker && w->winIsHidden() )
+				visible = FALSE;
+		if( visible )
+		{
+			s_commandPanelVisible = TRUE;
+			break;
+		}
+	}
+	if( s_commandBlocker && isEnabled() )
+		s_commandBlocker->winHide( !s_commandPanelVisible );
+	if( isEnabled() && s_master && TheDisplay )
+	{
+		// Sample the existing shortcut slide instead of running a second clock:
+		// both panels now start together and travel at exactly the same speed.
+		if( !s_commandEntryStarted )
+			s_commandSlideX = (Real)TheDisplay->getWidth();
+		else if( !s_commandEntryFinished && s_entryFollowsMaster )
+		{
+			Int mx, my;
+			s_master->winGetPosition( &mx, &my );
+			const Int remaining = std::max( 0, my - s_entryMasterRestY );
+			// Both stock slides start one display width off-screen.
+			s_commandSlideX = (Real)remaining;
+			if( remaining == 0 )
+				s_commandEntryFinished = TRUE;
+		}
+		else if( !s_commandEntryFinished && s_entryShortcut )
+		{
+			Int sx, sy;
+			s_entryShortcut->winGetPosition( &sx, &sy );
+			s_commandSlideX = std::max( 0.0f, (Real)sx - s_entryShortcutRestX );
+			if( s_commandSlideX == 0.0f )
+				s_commandEntryFinished = TRUE;
+		}
+		if( s_commandEntryFinished )
+			s_commandSlideX = 0.0f;
+		for( BoxMap::iterator it = s_commandRoots.begin(); it != s_commandRoots.end(); ++it )
+		{
+			// GeneralsX @bugfix Codex 02/11/2026 The empty panel has several
+			// transparent sibling windows, not just its background blocker.
+			// Collapse every subtree root so hit testing reaches the world;
+			// preserve hidden/enabled flags owned by the selection context.
+			const Int width = s_commandPanelVisible ? toInt( it->second.w ) : 0;
+			const Int height = s_commandPanelVisible ? toInt( it->second.h ) : 0;
+			Int currentWidth, currentHeight;
+			it->first->winGetSize( &currentWidth, &currentHeight );
+			if( width != currentWidth || height != currentHeight )
+				it->first->winSetSize( width, height );
+			Int px = 0, py = 0;
+			if( GameWindow *parent = it->first->winGetParent() )
+				parent->winGetScreenPosition( &px, &py );
+			it->first->winSetPosition( toInt( it->second.x + s_commandSlideX ) - px, toInt( it->second.y ) - py );
+		}
+	}
 	if( !s_cancelButton || !isEnabled() || !TheInGameUI )
 		return;
 	const Bool show = hasPendingAction() || TheInGameUI->getSelectCount() > 0;
@@ -737,6 +970,7 @@ Bool isBoxSelectArmed() { return s_boxLatched || s_boxHeld; }
 
 void drawPanels()
 {
+	update();
 	if( !s_master || s_panels.empty() || !TheDisplay )
 		return;
 
@@ -747,8 +981,12 @@ void drawPanels()
 	const Color border = GameMakeColor( 110, 130, 150, 200 );
 	for( size_t i = 0; i < s_panels.size(); ++i )
 	{
+		if( s_panelWindows[i] == s_commandBlocker && !s_commandPanelVisible )
+			continue;
 		const Box &p = s_panels[ i ];
-		const Int x = ox + toInt( p.x ), y = oy + toInt( p.y );
+		const Bool commandPanel = s_panelWindows[i] == s_commandBlocker;
+		const Int x = commandPanel ? toInt( p.x + s_commandSlideX ) : ox + toInt( p.x );
+		const Int y = commandPanel ? toInt( p.y ) : oy + toInt( p.y );
 		const Int w = toInt( p.w ), h = toInt( p.h );
 		TheDisplay->drawFillRect( x, y, w, h, fill );
 		TheDisplay->drawOpenRect( x, y, w, h, 1.0f, border );

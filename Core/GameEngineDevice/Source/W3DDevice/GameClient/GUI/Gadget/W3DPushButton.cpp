@@ -580,6 +580,12 @@ void W3DGadgetPushButtonImageDrawThree(GameWindow *window, WinInstanceData *inst
 	rightSize.x = rightImage->getImageWidth();
 	rightSize.y = rightImage->getImageHeight();
 
+	// GeneralsX @performance Codex 03/11/2026 Keep the stock tiled button skin,
+	// but combine atlas quads. Flush before text/video, which use separate renderers.
+	const Bool ownBatch = !TheDisplay->isBatching();
+	if( ownBatch )
+		TheDisplay->beginBatch();
+
 	// get two key points used in the end drawing
 	ICoord2D leftEnd, rightStart;
 	leftEnd.x = origin.x + leftSize.x + xOffset;
@@ -659,6 +665,11 @@ void W3DGadgetPushButtonImageDrawThree(GameWindow *window, WinInstanceData *inst
 		end.y = start.y + size.y;
 		TheWindowManager->winDrawImage(rightImage, start.x, start.y, end.x, end.y);
 	}
+
+	if( ownBatch )
+		TheDisplay->endBatch();
+	else
+		TheDisplay->flush();
 
 	// draw the button text
 	if( instData->getTextLength() )

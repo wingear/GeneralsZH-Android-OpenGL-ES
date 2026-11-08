@@ -31,6 +31,27 @@ echo "=== decode (resources only, -s) ==="
 rm -rf "$WORK"
 java -jar "$APKTOOL" d -f -s "$BASE_APK" -o "$WORK" 2>&1 | tail -3
 
+# GeneralsX @build Codex 08/11/2026 Keep Android package metadata and
+# redistributable menu overlays in release APKs, not only on a developer phone.
+if [ -n "${RELEASE_VERSION:-}" ]; then
+	: "${RELEASE_VERSION_CODE:?set a monotonically increasing Android version code}"
+	[[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || exit 1
+	[[ "$RELEASE_VERSION_CODE" =~ ^[0-9]+$ ]] || exit 1
+	sed -i "s/^  versionName:.*/  versionName: $RELEASE_VERSION/; s/^  versionCode:.*/  versionCode: $RELEASE_VERSION_CODE/" "$WORK/apktool.yml"
+fi
+
+# The existing startup extractor installs this manifest beside the user's data.
+# Only project UI overlays are bundled; retail archives are never included.
+mkdir -p "$WORK/assets/GameData"
+: > "$WORK/assets/GameData/manifest.txt"
+for overlay in Window/Menus/SoloAchievements.wnd Data/INI/WindowTransitions/SoloAchievements.ini; do
+	source_overlay="$GENERALS_SRC/GeneralsZH/$overlay"
+	[ -f "$source_overlay" ] || { echo "missing menu overlay: $source_overlay"; exit 1; }
+	mkdir -p "$WORK/assets/GameData/$(dirname "$overlay")"
+	cp "$source_overlay" "$WORK/assets/GameData/$overlay"
+	printf '%s\t%s\n' "$(wc -c < "$source_overlay")" "$overlay" >> "$WORK/assets/GameData/manifest.txt"
+done
+
 echo "=== android:debuggable=true ==="
 grep -q 'android:debuggable' "$WORK/AndroidManifest.xml" \
 	&& sed -i 's/android:debuggable="[^"]*"/android:debuggable="true"/' "$WORK/AndroidManifest.xml" \

@@ -123,6 +123,13 @@ immediately rather than waiting out the double-tap window (no perceptible input
 lag), a dead zone keeps a slightly smudged tap a tap, and after you lift the
 rotation finger the building goes back to following the first one.
 
+## Changes in v1.1
+
+See the [full v1.1 release notes](docs/RELEASES/v1.1.md) for the touch HUD redesign,
+rounded-corner/cutout handling, tabbed settings, MSAA/FXAA, achievements window,
+menu rendering changes and fixes since v1.0. The new menu resources are included
+in the APK; your own retail game data is still required.
+
 ## Tuning for weak GPUs
 
 Two knobs, both read from the app's internal storage on startup:

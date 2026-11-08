@@ -1090,6 +1090,150 @@ void GXDevice::gx_draw_fps_overlay()
 }
 
 /*****************************************************************************
+ * FXAA: DX8Wrapper::Pillarbox_End выводит основной оффскрин-таргет на экран
+ * одним квадом (XYZRHW|TEX1, 4 вершины). При включённом FXAA этот квад рисуется
+ * своим шейдером (FXAA 3.x, упрощённый вариант Лоттеса), дальше — как оверлей:
+ * кэши сброшены, стейты восстановлены из m_rs.
+ */
+namespace {
+
+const char *GX_FXAA_VS = R"(#version 300 es
+layout(location=0) in vec2 aPos;
+layout(location=1) in vec2 aUV;
+out vec2 vUV;
+void main() {
+	vUV = aUV;
+	gl_Position = vec4(aPos, 0.0, 1.0);
+}
+)";
+
+const char *GX_FXAA_FS = R"(#version 300 es
+precision highp float;
+uniform sampler2D uTex;
+uniform vec2 uRcp;   // 1 / размер текстуры
+in vec2 vUV;
+out vec4 fragColor;
+const float REDUCE_MIN = 1.0 / 128.0;
+const float REDUCE_MUL = 1.0 / 8.0;
+const float SPAN_MAX = 8.0;
+void main() {
+	const vec3 luma = vec3(0.299, 0.587, 0.114);
+	vec3 rgbM = texture(uTex, vUV).rgb;
+	float lumaNW = dot(texture(uTex, vUV + vec2(-1.0, -1.0) * uRcp).rgb, luma);
+	float lumaNE = dot(texture(uTex, vUV + vec2( 1.0, -1.0) * uRcp).rgb, luma);
+	float lumaSW = dot(texture(uTex, vUV + vec2(-1.0,  1.0) * uRcp).rgb, luma);
+	float lumaSE = dot(texture(uTex, vUV + vec2( 1.0,  1.0) * uRcp).rgb, luma);
+	float lumaM = dot(rgbM, luma);
+	float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
+	float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
+	vec2 dir = vec2(-((lumaNW + lumaNE) - (lumaSW + lumaSE)), (lumaNW + lumaSW) - (lumaNE + lumaSE));
+	float dirReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * (0.25 * REDUCE_MUL), REDUCE_MIN);
+	float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+	dir = clamp(dir * rcpDirMin, vec2(-SPAN_MAX), vec2(SPAN_MAX)) * uRcp;
+	vec3 rgbA = 0.5 * (texture(uTex, vUV + dir * (1.0 / 3.0 - 0.5)).rgb +
+	                   texture(uTex, vUV + dir * (2.0 / 3.0 - 0.5)).rgb);
+	vec3 rgbB = rgbA * 0.5 + 0.25 * (texture(uTex, vUV - dir * 0.5).rgb +
+	                                  texture(uTex, vUV + dir * 0.5).rgb);
+	float lumaB = dot(rgbB, luma);
+	fragColor = vec4((lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB, 1.0);
+}
+)";
+
+} // namespace
+
+bool GXDevice::gx_ensure_fxaa_program()
+{
+	if (m_fxaaProg)
+		return true;
+	if (m_fxaaFailed)
+		return false;
+	GLuint vs = gx_compile(GL_VERTEX_SHADER, GX_FXAA_VS);
+	GLuint fs = gx_compile(GL_FRAGMENT_SHADER, GX_FXAA_FS);
+	if (!vs || !fs) {
+		if (vs) glDeleteShader(vs);
+		if (fs) glDeleteShader(fs);
+		m_fxaaFailed = true;
+		return false;
+	}
+	GLuint prog = glCreateProgram();
+	glAttachShader(prog, vs);
+	glAttachShader(prog, fs);
+	glLinkProgram(prog);
+	glDeleteShader(vs);
+	glDeleteShader(fs);
+	GLint ok = 0;
+	glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+	if (!ok) {
+		char log[1024] = {};
+		glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
+		GXWARN("FXAA program link failed: %s", log);
+		glDeleteProgram(prog);
+		m_fxaaFailed = true;
+		return false;
+	}
+	m_fxaaProg = prog;
+	m_fxaaLocTex = glGetUniformLocation(prog, "uTex");
+	m_fxaaLocRcp = glGetUniformLocation(prog, "uRcp");
+	GXLOG("FXAA program ready");
+	return true;
+}
+
+bool GXDevice::gx_try_fxaa_composite(D3DPRIMITIVETYPE type, UINT primCount, const void *data, UINT stride)
+{
+	GXTexture *tex = m_tex[0];
+	if (m_curFbo != 0 || tex == nullptr || tex != g_gxMainRt || type != D3DPT_TRIANGLESTRIP ||
+	    primCount != 2 || stride != 6 * sizeof(float) || m_fvf != (D3DFVF_XYZRHW | D3DFVF_TEX1) ||
+	    tex->gx_gl() == 0 || !gx_ensure_fxaa_program())
+		return false;
+
+	// пиксели бэкбуфера (с D3D-полупикселем -0.5) → NDC; UV как есть: при рендере
+	// в FBO D3D-верх лежит в строке 0 текстуры (uFlipY=-1)
+	float verts[16];
+	for (int i = 0; i < 4; ++i) {
+		const float *v = (const float *)((const uint8_t *)data + (size_t)i * stride);
+		verts[i * 4 + 0] = (v[0] + 0.5f) / (float)m_width * 2.0f - 1.0f;
+		verts[i * 4 + 1] = 1.0f - (v[1] + 0.5f) / (float)m_height * 2.0f;
+		verts[i * 4 + 2] = v[4];
+		verts[i * 4 + 3] = v[5];
+	}
+
+	glUseProgram(m_fxaaProg);
+	glDisable(GL_DEPTH_TEST);
+	glDisable(GL_BLEND);
+	glDisable(GL_CULL_FACE);
+	glDisable(GL_STENCIL_TEST);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	glViewport(0, 0, (GLsizei)m_width, (GLsizei)m_height);
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, tex->gx_gl());
+	tex->gx_sampler(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE, GL_LINEAR, GL_LINEAR);
+	glUniform1i(m_fxaaLocTex, 0);
+	glUniform2f(m_fxaaLocRcp, 1.0f / (float)tex->gx_width(), 1.0f / (float)tex->gx_height());
+	glBindBuffer(GL_ARRAY_BUFFER, m_scratchVBO);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_STREAM_DRAW);
+	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), nullptr);
+	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (const void *)(2 * sizeof(float)));
+	glEnableVertexAttribArray(0);
+	glEnableVertexAttribArray(1);
+	glDisableVertexAttribArray(2);
+	glDisableVertexAttribArray(3);
+	glDisableVertexAttribArray(4);
+	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	g_gxTris += 2;
+
+	gx_invalidate_gl_caches();   // свой шейдер/атрибуты/текстура мимо кэшей
+	g_gxTexBindDirty = true;
+	SetRenderState(D3DRS_ZENABLE, m_rs[D3DRS_ZENABLE]);
+	SetRenderState(D3DRS_ZWRITEENABLE, m_rs[D3DRS_ZWRITEENABLE]);
+	SetRenderState(D3DRS_ALPHABLENDENABLE, m_rs[D3DRS_ALPHABLENDENABLE]);
+	if (m_rs[D3DRS_CULLMODE]) SetRenderState(D3DRS_CULLMODE, m_rs[D3DRS_CULLMODE]);
+	SetRenderState(D3DRS_STENCILENABLE, m_rs[D3DRS_STENCILENABLE]);
+	SetRenderState(D3DRS_COLORWRITEENABLE, m_rs[D3DRS_COLORWRITEENABLE]);
+	GX_GLCHECK();
+	return true;
+}
+
+/*****************************************************************************
  * Draw.
  */
 
@@ -1132,6 +1276,8 @@ HRESULT GXDevice::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, UINT, UINT, UINT s
 HRESULT GXDevice::DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT primCount, const void *data, UINT stride)
 {
 	if (!data || !primCount || !gx_ensure_program()) return D3D_OK;
+	if (g_gxFxaa && gx_try_fxaa_composite(type, primCount, data, stride))
+		return D3D_OK;
 	g_gxTris += (long)primCount;
 	GLsizei count = 0;
 	const GLenum mode = gx_prim_mode(type, primCount, count);

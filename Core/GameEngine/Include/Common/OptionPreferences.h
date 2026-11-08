@@ -59,6 +59,11 @@ public:
 	Bool loadFromIniFile();
 
 	WW3D::MultiSampleModeEnum getAntiAliasing() const;
+#if defined(__ANDROID__)
+	// Android: "AntiAliasing" is MSAA samples (0/2/4) or "FXAA"
+	static const char *const MobileAntiAliasingFxaa;
+	void getMobileAntiAliasing(Int &msaaSamples, Bool &fxaa) const;
+#endif
 	TextureFilterClass::TextureFilterMode getTextureFilterMode() const;
 	TextureFilterClass::AnisotropicFilterMode getTextureAnisotropyLevel() const;
 	UnsignedInt getLANIPAddress();

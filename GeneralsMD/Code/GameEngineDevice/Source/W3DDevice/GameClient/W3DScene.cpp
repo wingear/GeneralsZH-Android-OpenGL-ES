@@ -32,6 +32,7 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
+#include "Common/MobileFrameProfile.h"
 #include <stdlib.h>
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
@@ -51,6 +52,7 @@
 #include "W3DDevice/GameClient/W3DScene.h"
 #include "W3DDevice/GameClient/W3DDynamicLight.h"
 #include "W3DDevice/GameClient/W3DShadow.h"
+#include "GameClient/Shell.h"
 #include "W3DDevice/GameClient/W3DStatusCircle.h"
 #include "W3DDevice/GameClient/W3DCustomScene.h"
 #include "W3DDevice/GameClient/W3DShroud.h"
@@ -845,48 +847,52 @@ void RTS3DScene::renderOneObject(RenderInfoClass &rinfo, RenderObjClass *robj, I
 /**Draw everything that was submitted from this scene*/
 void RTS3DScene::Flush(RenderInfoClass & rinfo)
 {
+	const Bool reducedMenuBackground = TheShell && TheShell->isBackgroundObscured();
 	// TheSuperHackers @bugfix Now always prepares shadows to guarantee correct state before doing any
 	// shadow draw calls. Originally just drawing shadows for trees would not properly prepare shadows.
-	PrepareShadows();
+	if( !reducedMenuBackground )
+		{ MobileFrameProfile::Scope profile( MobileFrameProfile::ShadowPrepare, true ); PrepareShadows(); }
 
 	//don't draw shadows in this mode because they interfere with destination alpha or are invisible (wireframe)
-	if (m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
-		DoShadows(rinfo, false);	//draw all non-stencil shadows (decals) since they fall under other objects.
+	if (!reducedMenuBackground && m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
+		{ MobileFrameProfile::Scope profile( MobileFrameProfile::ShadowDecals, true ); DoShadows(rinfo, false); }	//draw all non-stencil shadows (decals) since they fall under other objects.
 
-	TheDX8MeshRenderer.Flush();	//draw all non-translucent objects.
+	{ MobileFrameProfile::Scope profile( MobileFrameProfile::Opaque, true ); TheDX8MeshRenderer.Flush(); }	//draw all non-translucent objects.
 
 	//draw all non-translucent objects which were separated because they are hidden and need custom rendering.
 #ifdef USE_NON_STENCIL_OCCLUSION
-	flushOccludedObjects(rinfo);
+	{ MobileFrameProfile::Scope profile( MobileFrameProfile::Occlusion, true ); flushOccludedObjects(rinfo); }
 #else
 	if (DX8Wrapper::Has_Stencil())
-		flushOccludedObjectsIntoStencil(rinfo);
+		{ MobileFrameProfile::Scope profile( MobileFrameProfile::Occlusion, true ); flushOccludedObjectsIntoStencil(rinfo); }
 #endif
 
 	// (gth) CNC3 Flush the shader meshes
 	SHD_FLUSH;
 
 	// Draw the trees last so they alpha blend onto everything correctly.
-	DoTrees(rinfo);
+	{ MobileFrameProfile::Scope profile( MobileFrameProfile::Trees, true ); DoTrees(rinfo); }
 
 	//don't draw shadows in this mode because they interfere with destination alpha
-	if (m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
-		DoShadows(rinfo, true);	//draw all stencil shadows
+	if (!reducedMenuBackground && m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
+		{ MobileFrameProfile::Scope profile( MobileFrameProfile::ShadowVolumes, true ); DoShadows(rinfo, true); }	//draw all stencil shadows
 
-	WW3D::Render_And_Clear_Static_Sort_Lists(rinfo);	//draws things like water
+	{ MobileFrameProfile::Scope profile( MobileFrameProfile::WaterDraw, true ); WW3D::Render_And_Clear_Static_Sort_Lists(rinfo); }	//draws things like water
 
 	if (m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
-		flushTranslucentObjects(rinfo);	//draw all translucent meshes which don't need per-polygon sorting.
+		{ MobileFrameProfile::Scope profile( MobileFrameProfile::Translucent, true ); flushTranslucentObjects(rinfo); }	//draw all translucent meshes which don't need per-polygon sorting.
 
 	{
-		//USE_PERF_TIMER(translucentRender)
+		MobileFrameProfile::Scope profileParticles( MobileFrameProfile::Particles, true );
 
 		//don't draw transparent in this mode because they interfere with destination alpha
-		if (m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
+		if (!reducedMenuBackground && m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
 			DoParticles(rinfo);	//queue up particles for rendering.
 
 		SortingRendererClass::Flush();	//draw sorted translucent polygons like particles.
 	}
+	if( reducedMenuBackground && TheW3DShadowManager )
+		TheW3DShadowManager->queueShadows(FALSE);
 	TheDX8MeshRenderer.Clear_Pending_Delete_Lists();
 }
 

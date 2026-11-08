@@ -32,6 +32,7 @@
 
 #include "Common/RandomValue.h"
 #include "GameClient/Shell.h"
+#include "GameClient/Display.h"
 #include "GameClient/WindowLayout.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GameWindowTransitions.h"
@@ -530,6 +531,30 @@ void Shell::showShell( Bool runInit )
 		push( "Menus/MainMenu.wnd" );
   }
 	m_isShellActive = TRUE;
+}
+
+Bool Shell::isBackgroundObscured() const
+{
+#if defined(__ANDROID__)
+	if( !m_isShellActive || !m_shellMapOn || !TheGameLogic ||
+		!TheGameLogic->isInShellGame() || TheGameLogic->isLoadingMap() )
+		return FALSE;
+	if( m_optionsLayout && !m_optionsLayout->isHidden() )
+		return TRUE;
+	if( m_screenCount == 0 )
+		return FALSE;
+	WindowLayout *screen = m_screenStack[m_screenCount-1];
+	if( !screen || screen->isHidden() || screen->getFilename().endsWithNoCase("MainMenu.wnd") )
+		return FALSE;
+	GameWindow *root = screen->getFirstWindow();
+	if( !root || root->winIsHidden() || !TheDisplay )
+		return FALSE;
+	Int w, h;
+	root->winGetSize( &w, &h );
+	return w >= (Int)TheDisplay->getWidth()*4/5 && h >= (Int)TheDisplay->getHeight()*4/5;
+#else
+	return FALSE;
+#endif
 }
 
 void Shell::showShellMap(Bool useShellMap )

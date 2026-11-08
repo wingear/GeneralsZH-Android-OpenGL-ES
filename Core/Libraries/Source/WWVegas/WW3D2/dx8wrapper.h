@@ -519,6 +519,11 @@ public:
 
 	// Pillarbox: render game at chosen resolution, blit centered onto backbuffer
 	static bool					Pillarbox_Get_Rect(int& x, int& y, int& w, int& h);
+	// GLES backend only: MSAA samples (0 = off) and FXAA for the pillarbox render target
+	static void								Set_Backend_Anti_Aliasing(int msaaSamples, bool fxaa);
+	// GeneralsX @performance Codex 03/11/2026 Low-resolution 3D shell background, native-resolution GUI.
+	static bool Menu_Background_Begin();
+	static void Menu_Background_End();
 	static void					Pillarbox_Begin();
 	static void					Pillarbox_End();
 	static void					Pillarbox_Process_Resize();

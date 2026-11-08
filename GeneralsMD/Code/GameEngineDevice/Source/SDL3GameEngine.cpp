@@ -1378,3 +1378,276 @@ AudioManager *SDL3GameEngine::createAudioManager(Bool dummy)
 
 #endif // !_WIN32
 
+
+#if defined(__ANDROID__)
+#include <jni.h>
+#include "GameClient/MobileSafeArea.h"
+
+static MobileCutouts s_mobileCutouts = {};
+
+// GeneralsX @feature Codex 02/11/2026 Query the current window, including rotation.
+MobileSafeInsets getMobileSafeInsets(int renderWidth, int renderHeight)
+{
+	MobileSafeInsets result = {0, 0, 0, 0};
+	extern SDL_Window *TheSDL3Window;
+	int w = 0, h = 0;
+	if (!TheSDL3Window || !SDL_GetWindowSize(TheSDL3Window, &w, &h) || w <= 0 || h <= 0)
+		return result;
+	static MobileSafeInsets cached = {0, 0, 0, 0};
+	static Uint64 queriedAt = 0;
+	static int cachedW = 0, cachedH = 0, cachedRW = 0, cachedRH = 0;
+	const Uint64 now = SDL_GetTicks();
+	if (queriedAt && now - queriedAt < 1000 && w == cachedW && h == cachedH &&
+	    renderWidth == cachedRW && renderHeight == cachedRH)
+		return cached;
+	SDL_Rect safe;
+	if (SDL_GetWindowSafeArea(TheSDL3Window, &safe)) {
+		result = {safe.x, safe.y, w - safe.x - safe.w, h - safe.y - safe.h};
+	}
+	// JNI local references are bounded by a local frame. Older Android versions
+	// simply lack getRoundedCorner; clear that lookup exception and use SDL insets.
+	JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+	if (env && env->PushLocalFrame(32) == 0) {
+		jobject activity = (jobject)SDL_GetAndroidActivity();
+		auto method = [&](jobject object, const char *name, const char *signature) -> jmethodID {
+			if (!object) return nullptr;
+			jmethodID id = env->GetMethodID(env->GetObjectClass(object), name, signature);
+			if (env->ExceptionCheck()) { env->ExceptionClear(); return nullptr; }
+			return id;
+		};
+		auto call = [&](jobject object, const char *name, const char *signature) -> jobject {
+			jmethodID id = method(object, name, signature);
+			if (!id) return nullptr;
+			jobject value = env->CallObjectMethod(object, id);
+			if (env->ExceptionCheck()) { env->ExceptionClear(); return nullptr; }
+			return value;
+		};
+		jobject window = call(activity, "getWindow", "()Landroid/view/Window;");
+		jobject decor = call(window, "getDecorView", "()Landroid/view/View;");
+		jobject insets = call(decor, "getRootWindowInsets", "()Landroid/view/WindowInsets;");
+		// Keep the camera exclusion rectangles separate from the corner insets.
+		// A centered cutout should only move panels intersecting its actual bounds.
+		s_mobileCutouts = {};
+		jobject cutout = call(insets, "getDisplayCutout", "()Landroid/view/DisplayCutout;");
+		jobject bounds = call(cutout, "getBoundingRects", "()Ljava/util/List;");
+		jmethodID sizeMethod = method(bounds, "size", "()I");
+		jmethodID getMethod = method(bounds, "get", "(I)Ljava/lang/Object;");
+		if (sizeMethod && getMethod) {
+			int count = env->CallIntMethod(bounds, sizeMethod);
+			if (env->ExceptionCheck()) { env->ExceptionClear(); count = 0; }
+			int pw = w, ph = h;
+			SDL_GetWindowSizeInPixels(TheSDL3Window, &pw, &ph);
+			for (int i = 0; i < count && i < 4; ++i) {
+				jobject rect = env->CallObjectMethod(bounds, getMethod, i);
+				if (env->ExceptionCheck()) { env->ExceptionClear(); break; }
+				if (!rect) continue;
+				jclass cls = env->GetObjectClass(rect);
+				const char *fields[] = {"left", "top", "right", "bottom"};
+				int values[4] = {};
+				bool valid = true;
+				for (int j = 0; j < 4; ++j) {
+					jfieldID field = env->GetFieldID(cls, fields[j], "I");
+					if (env->ExceptionCheck()) { env->ExceptionClear(); valid = false; break; }
+					values[j] = env->GetIntField(rect, field);
+				}
+				if (valid && pw > 0 && ph > 0) {
+					MobileCutoutRect r = {
+						values[0] * renderWidth / pw, values[1] * renderHeight / ph,
+						(values[2] * renderWidth + pw - 1) / pw,
+						(values[3] * renderHeight + ph - 1) / ph};
+					if (r.right > r.left && r.bottom > r.top)
+						s_mobileCutouts.rects[s_mobileCutouts.count++] = r;
+				}
+				env->DeleteLocalRef(cls);
+				env->DeleteLocalRef(rect);
+			}
+		}
+		jmethodID cornerMethod = method(insets, "getRoundedCorner", "(I)Landroid/view/RoundedCorner;");
+		if (cornerMethod) {
+			// Edge-wide cutout insets unnecessarily move HUD blocks far from corners.
+			// Use the actual rounded corners for the corner-anchored HUD.
+			result = {0, 0, 0, 0};
+			for (int i = 0; i < 4; ++i) {
+				jobject corner = env->CallObjectMethod(insets, cornerMethod, i);
+				if (env->ExceptionCheck()) { env->ExceptionClear(); break; }
+				jmethodID radiusMethod = method(corner, "getRadius", "()I");
+				if (!radiusMethod) continue;
+				int radius = env->CallIntMethod(corner, radiusMethod);
+				if (env->ExceptionCheck()) { env->ExceptionClear(); continue; }
+				// Equal x/y insets reach the circle at r*(1-1/sqrt(2)).
+				// Decor coordinates are physical pixels on Android.
+				int pw = w, ph = h;
+				SDL_GetWindowSizeInPixels(TheSDL3Window, &pw, &ph);
+				int dx = (int)ceilf(radius * 0.293f * w / (float)pw);
+				int dy = (int)ceilf(radius * 0.293f * h / (float)ph);
+				int &side = (i == 0 || i == 3) ? result.left : result.right;
+				int &vertical = (i < 2) ? result.top : result.bottom;
+				side = side > dx ? side : dx;
+				vertical = vertical > dy ? vertical : dy;
+			}
+		}
+		env->PopLocalFrame(nullptr);
+	}
+	result.left = (result.left * renderWidth + w - 1) / w;
+	result.right = (result.right * renderWidth + w - 1) / w;
+	result.top = (result.top * renderHeight + h - 1) / h;
+	result.bottom = (result.bottom * renderHeight + h - 1) / h;
+	cached = result;
+	queriedAt = now;
+	cachedW = w; cachedH = h; cachedRW = renderWidth; cachedRH = renderHeight;
+	return result;
+}
+MobileCutouts getMobileCutouts(int renderWidth, int renderHeight)
+{
+	getMobileSafeInsets(renderWidth, renderHeight);
+	return s_mobileCutouts;
+}
+
+#endif
+
+#if defined(__ANDROID__)
+#include "Common/MobileFrameProfile.h"
+#include "Common/NameKeyGenerator.h"
+#include "Common/GameLOD.h"
+#include "GameClient/ParticleSys.h"
+#include <android/log.h>
+#include <dlfcn.h>
+#include <algorithm>
+#include <array>
+
+namespace MobileFrameProfile {
+namespace {
+const char *names[Count] = {"engine", "client", "logic", "messages", "views_update", "particle_update",
+    "water_rt", "shadow_rt", "scene", "shadow_prepare", "shadow_decals", "opaque",
+    "occlusion", "trees", "shadow_volumes", "water_draw", "translucent", "particles", "ui", "present", "logic_scripts", "logic_terrain", "logic_crc", "logic_recorder",
+    "logic_commands", "logic_normal", "logic_sleepy", "logic_ai", "logic_build",
+    "logic_partition", "logic_cleanup", "pathfind", "closest_path", "attack_path", "target_search"};
+using Clock = std::chrono::steady_clock;
+using GpuFn = void (*)(const char *, int, unsigned long long);
+GpuFn gpuFn = nullptr;
+bool active = false, gpuEnabled = true;
+Uint64 lastPoll = 0, expires = 0, reportAt = 0;
+unsigned long long frame = 0;
+int samples = 0;
+std::array<double, Count> times{}, sums{}, maxima{};
+std::array<unsigned int, Count> calls{}, totalCalls{};
+struct ModuleCost {
+    unsigned int key = 0, calls = 0;
+    bool used = false;
+    double totalMs = 0, maxMs = 0;
+};
+ModuleCost moduleCosts[128];
+unsigned int droppedModuleCalls = 0;
+Clock::time_point previousEnd, frameStart;
+double gapMs = 0;
+}
+bool enabled() { return active; }
+void gpu(Stage stage, bool begin) {
+    if (gpuFn && gpuEnabled) gpuFn(names[stage], begin ? 1 : 0, frame);
+}
+void record(Stage stage, double milliseconds) { times[stage] += milliseconds; ++calls[stage]; }
+void recordModule(unsigned int key, double milliseconds) {
+    for (auto &entry : moduleCosts) {
+        if (!entry.used || entry.key == key) {
+            entry.used = true; entry.key = key;
+            entry.totalMs += milliseconds;
+            entry.maxMs = std::max(entry.maxMs, milliseconds);
+            ++entry.calls;
+            return;
+        }
+    }
+    ++droppedModuleCalls;
+}
+void beginFrame() {
+    const Uint64 now = SDL_GetTicks();
+    if (now - lastPoll >= 500 || lastPoll == 0) {
+        lastPoll = now;
+        const char *base = SDL_GetAndroidInternalStoragePath();
+        if (base) {
+            char path[1024];
+            snprintf(path, sizeof(path), "%s/gx_profile.txt", base);
+            if (FILE *file = fopen(path, "r")) {
+                int seconds = 120, gpuRequested = 1;
+                if (fscanf(file, "%d %d", &seconds, &gpuRequested) < 1) seconds = 120;
+                gpuEnabled = gpuRequested != 0;
+                fclose(file);
+                remove(path);
+                expires = seconds > 0 ? now + (Uint64)std::min(seconds, 600) * 1000 : 0;
+            }
+        }
+    }
+    const bool wasActive = active;
+    active = now < expires;
+    if (active != wasActive) {
+        __android_log_print(ANDROID_LOG_INFO, "GX-PROFILE", "capture=%s duration_remaining_ms=%llu gpu=%d",
+            active ? "on" : "off", (unsigned long long)(active ? expires - now : 0), (int)gpuEnabled);
+        sums.fill(0); maxima.fill(0); totalCalls.fill(0); samples = 0; reportAt = now;
+        for (auto &entry : moduleCosts) entry = ModuleCost{};
+        droppedModuleCalls = 0;
+        previousEnd = Clock::time_point();
+    }
+    if (!active) return;
+    if (!gpuFn) {
+        if (void *lib = dlopen("libd3d8_gles.so", RTLD_NOW | RTLD_NOLOAD)) {
+            gpuFn = (GpuFn)dlsym(lib, "GX_ProfileStage");
+            dlclose(lib); // the rendering subsystem owns the loaded library
+        }
+    }
+    ++frame;
+    times.fill(0); calls.fill(0);
+    frameStart = Clock::now();
+    gapMs = previousEnd == Clock::time_point() ? 0 :
+        std::chrono::duration<double, std::milli>(frameStart - previousEnd).count();
+}
+void endFrame() {
+    if (!active) return;
+    previousEnd = Clock::now();
+    if (gpuFn) gpuFn(nullptr, 2, frame); // poll only available GPU results
+    ++samples;
+    for (int i = 0; i < Count; ++i) {
+        sums[i] += times[i];
+        totalCalls[i] += calls[i];
+        maxima[i] = std::max(maxima[i], times[i]);
+    }
+    if (times[Engine] + gapMs >= 100) {
+        char detail[1536] = {};
+        size_t used = 0;
+        for (int i = 0; i < Count && used < sizeof(detail) - 64; ++i)
+            used += snprintf(detail + used, sizeof(detail) - used, " %s=%.2f", names[i], times[i]);
+        __android_log_print(ANDROID_LOG_INFO, "GX-PROFILE", "slow frame=%llu gap_ms=%.2f cpu_ms:%s", frame, gapMs, detail);
+    }
+    const Uint64 now = SDL_GetTicks();
+    if (now - reportAt >= 2000) {
+        __android_log_print(ANDROID_LOG_INFO, "GX-PROFILE",
+            "load frame=%llu objects=%u particles=%u emitters=%u dynamic_lod=%d lod_enabled=%d",
+            frame, TheGameLogic ? TheGameLogic->getObjectCount() : 0,
+            TheParticleSystemManager ? TheParticleSystemManager->getParticleCount() : 0,
+            TheParticleSystemManager ? TheParticleSystemManager->getParticleSystemCount() : 0,
+            TheGameLODManager ? (int)TheGameLODManager->getDynamicLODLevel() : -1,
+            TheGlobalData ? (int)TheGlobalData->m_enableDynamicLOD : 0);
+        for (int i = 0; i < Count; ++i)
+            if (sums[i] > 0)
+                __android_log_print(ANDROID_LOG_INFO, "GX-PROFILE", "cpu frame=%llu n=%d stage=%s mean_ms=%.3f max_ms=%.3f calls=%u",
+                    frame, samples, names[i], sums[i] / samples, maxima[i], totalCalls[i]);
+        // Bounded type aggregates: no per-object logs or allocations in the hot loop.
+        std::array<ModuleCost*, 128> ranked;
+        for (size_t i = 0; i < ranked.size(); ++i) ranked[i] = &moduleCosts[i];
+        std::sort(ranked.begin(), ranked.end(), [](const ModuleCost *a, const ModuleCost *b) {
+            return a->totalMs > b->totalMs;
+        });
+        for (int i = 0; i < 8 && ranked[i]->calls; ++i) {
+            const ModuleCost &entry = *ranked[i];
+            const AsciiString name = TheNameKeyGenerator ? TheNameKeyGenerator->keyToName((NameKeyType)entry.key) : AsciiString("unknown");
+            __android_log_print(ANDROID_LOG_INFO, "GX-PROFILE",
+                "module frame=%llu type=%s key=%u calls=%u total_ms=%.3f max_call_ms=%.3f",
+                frame, name.str(), entry.key, entry.calls, entry.totalMs, entry.maxMs);
+        }
+        if (droppedModuleCalls)
+            __android_log_print(ANDROID_LOG_INFO, "GX-PROFILE", "module_overflow calls=%u", droppedModuleCalls);
+        for (auto &entry : moduleCosts) { entry.calls = 0; entry.totalMs = entry.maxMs = 0; }
+        droppedModuleCalls = 0;
+        sums.fill(0); maxima.fill(0); totalCalls.fill(0); samples = 0; reportAt = now;
+    }
+}
+}
+#endif

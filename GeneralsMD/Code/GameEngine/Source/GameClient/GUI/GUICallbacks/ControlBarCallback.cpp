@@ -54,6 +54,8 @@
 #include "GameClient/ControlBarMobileLayout.h"
 
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/Object.h"
+#include "GameClient/Drawable.h"
 #include "GameLogic/ScriptEngine.h"
 
 //external declarations of the Gadgets the callbacks can use
@@ -258,6 +260,29 @@ WindowMsgHandledType LeftHUDInput( GameWindow *window, UnsignedInt msg,
 				// Having drawables and not being in attack move mode means that we should move.
 
 				const DrawableList *drawableList = TheInGameUI->getAllSelectedLocalDrawables(); // locally-owned only
+
+#if defined(__ANDROID__)
+				// GeneralsX @bugfix Codex 02/11/2026 Buildings cannot execute the default
+				// radar move order. Let a tap navigate while preserving explicit commands.
+				if( msg == GWM_LEFT_DOWN && !drawableList->empty() && TheInGameUI->getGUICommand() == nullptr )
+				{
+					Bool buildingsOnly = TRUE;
+					for( DrawableList::const_iterator it = drawableList->begin(); it != drawableList->end(); ++it )
+					{
+						Object *object = (*it)->getObject();
+						if( object == nullptr || !object->isKindOf( KINDOF_STRUCTURE ) )
+						{
+							buildingsOnly = FALSE;
+							break;
+						}
+					}
+					if( buildingsOnly )
+					{
+						TheTacticalView->userLookAt( &world );
+						break;
+					}
+				}
+#endif
 
 				// see if the user wants to move the tactical view
 				if (	drawableList->empty()
@@ -505,6 +530,10 @@ void ShowControlBar( Bool immediate )
 
 	showReplayControls();
 
+	// GeneralsX @bugfix Codex 03/11/2026 Arm entry before shortcut population
+	// can start its animation; automatic building selection is not a HUD show.
+	ControlBarMobileLayout::prepareCommandEntry( !immediate && TheControlBar->m_animateWindowManager );
+
 	TheControlBar->showSpecialPowerShortcut();
 
 	Int id = (Int)TheNameKeyGenerator->nameToKey("ControlBar.wnd:ControlBarParent");
@@ -515,6 +544,9 @@ void ShowControlBar( Bool immediate )
 		TheControlBar->switchControlBarStage(CONTROL_BAR_STAGE_DEFAULT);
 		TheControlBar->setScaledViewportHeight();
 
+		Int restX, restY;
+		window->winGetPosition( &restX, &restY );
+
 		if (TheControlBar->m_animateWindowManager && !immediate)
 		{
 			TheControlBar->m_animateWindowManager->reset();
@@ -522,6 +554,11 @@ void ShowControlBar( Bool immediate )
 			TheControlBar->m_animateWindowManager->registerGameWindow(window, WIN_ANIMATION_SLIDE_BOTTOM, TRUE, 500, 0);
 			TheControlBar->animateSpecialPowerShortcut(TRUE);
 		}
+
+		// GeneralsX @bugfix Codex 04/11/2026 Empty power shortcuts do not
+		// animate; release command entry using the main HUD animation instead.
+		ControlBarMobileLayout::beginCommandEntryWithoutShortcut(
+			restY, !immediate && TheControlBar->m_animateWindowManager );
 
 		window->winHide(FALSE);
 	}

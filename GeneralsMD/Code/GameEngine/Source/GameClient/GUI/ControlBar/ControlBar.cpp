@@ -1314,6 +1314,8 @@ void ControlBar::init()
 //-------------------------------------------------------------------------------------------------
 void ControlBar::reset()
 {
+	// GeneralsX @bugfix Codex 03/11/2026 Entry belongs to a match, not the window lifetime.
+	ControlBarMobileLayout::resetCommandEntry();
 	hideSpecialPowerShortcut();
 	// do not destroy the rally drawable, it will get destroyed with everything else during a reset
 	m_rallyPointDrawableID = INVALID_DRAWABLE_ID;
@@ -3763,7 +3765,9 @@ void ControlBar::drawSpecialPowerShortcutMultiplierText()
 void ControlBar::animateSpecialPowerShortcut( Bool isOn )
 {
 	if(!m_specialPowerShortcutParent || !m_animateWindowManagerForGenShortcuts || !m_currentlyUsedSpecialPowersButtons)
+	{
 		return;
+	}
 	Bool dontAnimate = TRUE;
 	for( Int i = 0; i < m_currentlyUsedSpecialPowersButtons; ++i )
 	{
@@ -3774,11 +3778,15 @@ void ControlBar::animateSpecialPowerShortcut( Bool isOn )
 		}
 	}
 	if(dontAnimate)
+	{
 		return;
+	}
 
 	if(isOn)
 	{
 		m_animateWindowManagerForGenShortcuts->reset();
+		// Capture the actual resting position before the animator moves it off-screen.
+		ControlBarMobileLayout::beginCommandEntry( m_specialPowerShortcutParent, TRUE );
 		m_animateWindowManagerForGenShortcuts->registerGameWindow(m_specialPowerShortcutParent,WIN_ANIMATION_SLIDE_RIGHT,TRUE,500,0);
 	}
 	else

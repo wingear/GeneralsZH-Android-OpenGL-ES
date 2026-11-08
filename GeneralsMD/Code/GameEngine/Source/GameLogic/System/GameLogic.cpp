@@ -28,6 +28,7 @@
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/MobileFrameProfile.h"
 
 #ifndef _WIN32
 #include <fenv.h>
@@ -3791,13 +3792,13 @@ void GameLogic::update()
 
 	// update (execute) scripts
 	{
-		TheScriptEngine->UPDATE();
+		{ MobileFrameProfile::Scope profile( MobileFrameProfile::LogicScripts ); TheScriptEngine->UPDATE(); }
 	}
 
 	// Note - TerrainLogic update needs to happen after ScriptEngine update, but before object updates.  jba.
 	// This way changes in bridges are noted in the script engine before being cleared in TerrainLogic->update
 	{
-		TheTerrainLogic->UPDATE();
+		{ MobileFrameProfile::Scope profile( MobileFrameProfile::LogicTerrain ); TheTerrainLogic->UPDATE(); }
 	}
 
 	// force CRC calculation, so we can keep a cache of the last N CRCs.  We do this right where the recorder
@@ -3814,6 +3815,7 @@ void GameLogic::update()
 
 	if (generateForSolo || generateForMP)
 	{
+		MobileFrameProfile::Scope profileCRC( MobileFrameProfile::LogicCRC );
 		m_CRC = getCRC( CRC_RECALC );
 		bool isPlayback = (TheRecorder && TheRecorder->isPlaybackMode());
 
@@ -3840,16 +3842,17 @@ void GameLogic::update()
 
 	// Update the Recorder
 	{
-		TheRecorder->UPDATE();
+		{ MobileFrameProfile::Scope profile( MobileFrameProfile::LogicRecorder ); TheRecorder->UPDATE(); }
 	}
 
 	// process client commands
 	{
-		processCommandList( TheCommandList );
+		{ MobileFrameProfile::Scope profile( MobileFrameProfile::LogicCommands ); processCommandList( TheCommandList ); }
 	}
 
 #ifdef ALLOW_NONSLEEPY_UPDATES
 	{
+		MobileFrameProfile::Scope profileNormal( MobileFrameProfile::LogicNormal );
 		for (std::list<UpdateModulePtr>::const_iterator it = m_normalUpdates.begin(); it != m_normalUpdates.end(); ++it)
 		{
 			UpdateModulePtr u = *it;
@@ -3867,6 +3870,8 @@ void GameLogic::update()
 				USE_PERF_TIMER(GameLogic_update_normal)
 
 				m_curUpdateModule = u;
+				MobileFrameProfile::ModuleScope profileModule(
+					MobileFrameProfile::enabled() ? (unsigned int)u->getModuleNameKey() : 0 );
 
 				#ifdef DEBUG_LOGGING
 					UpdateSleepTime sleep = u->update();
@@ -3882,6 +3887,7 @@ void GameLogic::update()
 #endif
 
 	{
+		MobileFrameProfile::Scope profileSleepy( MobileFrameProfile::LogicSleepy );
 		while (!m_sleepyUpdates.empty())
 		{
 			UpdateModulePtr u = peekSleepyUpdate();
@@ -3916,6 +3922,8 @@ void GameLogic::update()
 
 				//DEBUG_LOG(("calling update %08lx (%d %d)...",update,update->friend_getNextCallFrame(),update->friend_getNextCallPhase()));
 				m_curUpdateModule = u;
+				MobileFrameProfile::ModuleScope profileModule(
+					MobileFrameProfile::enabled() ? (unsigned int)u->getModuleNameKey() : 0 );
 
 				sleepLen = u->update();
 				DEBUG_ASSERTCRASH(sleepLen > 0, ("you may not return 0 from update"));
@@ -3936,23 +3944,25 @@ void GameLogic::update()
 
 	// update the Artificial Intelligence system
 	{
-		TheAI->UPDATE();
+		{ MobileFrameProfile::Scope profile( MobileFrameProfile::LogicAI ); TheAI->UPDATE(); }
 	}
 
 	// production updates
 	{
-		TheBuildAssistant->UPDATE();
+		{ MobileFrameProfile::Scope profile( MobileFrameProfile::LogicBuild ); TheBuildAssistant->UPDATE(); }
 	}
 
 	// update partition info
 	{
-		ThePartitionManager->UPDATE();
+		{ MobileFrameProfile::Scope profile( MobileFrameProfile::LogicPartition ); ThePartitionManager->UPDATE(); }
 	}
 
 	//
 	// End of frame clean-up
 	//
 
+	{
+	MobileFrameProfile::Scope profileCleanup( MobileFrameProfile::LogicCleanup );
 	// destroy all pending objects
 	processDestroyList();
 
@@ -3977,6 +3987,8 @@ void GameLogic::update()
 
 
 
+
+	}
 
 	// increment world time
 	if (!m_startNewGame)

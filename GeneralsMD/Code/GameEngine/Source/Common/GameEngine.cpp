@@ -27,6 +27,7 @@
 // Author: Michael S. Booth, April 2001
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/MobileFrameProfile.h"
 
 #if defined(__ANDROID__)
 #include <android/log.h>
@@ -985,6 +986,8 @@ DECLARE_PERF_TIMER(GameEngine_update)
  */
 void GameEngine::update()
 {
+	MobileFrameProfile::Frame profileFrame;
+	MobileFrameProfile::Scope profileEngine( MobileFrameProfile::Engine );
 	USE_PERF_TIMER(GameEngine_update)
 	{
 		{
@@ -996,8 +999,8 @@ void GameEngine::update()
 			/// @todo Move audio init, update, etc, into GameClient update
 
 			TheAudio->UPDATE();
-			TheGameClient->UPDATE();
-			TheMessageStream->propagateMessages();
+			{ MobileFrameProfile::Scope profile( MobileFrameProfile::Client ); TheGameClient->UPDATE(); }
+			{ MobileFrameProfile::Scope profile( MobileFrameProfile::Messages ); TheMessageStream->propagateMessages(); }
 
 			if (TheNetwork != nullptr)
 			{
@@ -1012,7 +1015,7 @@ void GameEngine::update()
 		if (canUpdateLogic)
 		{
 			TheGameClient->step();
-			TheGameLogic->UPDATE();
+			{ MobileFrameProfile::Scope profile( MobileFrameProfile::Logic ); TheGameLogic->UPDATE(); }
 		}
 		else if (canUpdateScript)
 		{

@@ -563,6 +563,21 @@ static void saveOptions()
 	//-------------------------------------------------------------------------------------------------
 	// antialiasing
   GadgetComboBoxGetSelectedPos(comboBoxAntiAliasing, &index);
+#if defined(__ANDROID__)
+	// Off / MSAA 2x / MSAA 4x / FXAA, done by the GLES backend and applied at once
+	if( index >= 0 )
+	{
+		const Int msaaSamples = ( index == 1 ) ? 2 : ( index == 2 ) ? 4 : 0;
+		const Bool fxaa = ( index == 3 );
+		AsciiString prefString;
+		if( fxaa )
+			prefString = OptionPreferences::MobileAntiAliasingFxaa;
+		else
+			prefString.format( "%d", msaaSamples );
+		(*pref)["AntiAliasing"] = prefString;
+		WW3D::Set_Backend_Anti_Aliasing( msaaSamples, fxaa );
+	}
+#else
   if( index >= 0 )
   {
 		Int mode = WW3D::MULTISAMPLE_MODE_NONE;
@@ -576,6 +591,7 @@ static void saveOptions()
 		prefString.format("%d", mode);
 		(*pref)["AntiAliasing"] = prefString;
   }
+#endif
 
 	//-------------------------------------------------------------------------------------------------
 	// texture filter mode
@@ -1081,7 +1097,7 @@ static GameWindow *findOptionsGroupHeader( const char *parentName )
 // Finger-sized combo boxes: their font as big as the labels', the boxes 1.5x
 // taller (growOptionsCombos). Fonts are compared on screen: the WND point sizes
 // are scaled to the resolution when the window is loaded.
-static const char *const optionsComboNames[] = { "ComboBoxResolution", "ComboBoxDetail", "ComboBoxOnlineIP", "ComboBoxIP" };
+static const char *const optionsComboNames[] = { "ComboBoxResolution", "ComboBoxDetail", "ComboBoxAntiAliasing", "ComboBoxOnlineIP", "ComboBoxIP" };
 static const Int OPTIONS_COMBO_COUNT = sizeof( optionsComboNames ) / sizeof( optionsComboNames[ 0 ] );
 
 // win's font face at the size of like's font
@@ -1095,16 +1111,65 @@ static void setOptionsWindowFontSize( GameWindow *win, GameWindow *like )
 		win->winSetFont( sized );
 }
 
-// the window title, "OPTIONS"
-static GameWindow *findOptionsTitle()
+// an unnamed static text of the parent, by its label
+static GameWindow *findOptionsStaticText( const char *parentName, const char *label )
 {
-	GameWindow *frame = findOptionsWindow( "OptionsMenuParentOld" );
-	for( GameWindow *child = frame ? frame->winGetChild() : nullptr; child; child = child->winGetNext() )
+	GameWindow *parent = findOptionsWindow( parentName );
+	for( GameWindow *child = parent ? parent->winGetChild() : nullptr; child; child = child->winGetNext() )
 	{
-		if( BitIsSet( child->winGetStyle(), GWS_STATIC_TEXT ) && child->winGetInstanceData()->m_textLabelString == "GUI:Options" )
+		if( BitIsSet( child->winGetStyle(), GWS_STATIC_TEXT ) && child->winGetInstanceData()->m_textLabelString == label )
 			return child;
 	}
 	return nullptr;
+}
+
+// the window title, "OPTIONS"
+static GameWindow *findOptionsTitle()
+{
+	return findOptionsStaticText( "OptionsMenuParentOld", "GUI:Options" );
+}
+
+// The stock window hides its anti-aliasing list (label and combo box lie over
+// the brightness slider). On Android it is the backend's MSAA/FXAA: in stock
+// rects, put the label under the slider and the combo box under the label,
+// spaced like resolution's, and grow the display group to hold them.
+static void placeOptionsAntiAliasing()
+{
+	GameWindow *video = findOptionsWindow( "VideoParent" );
+	GameWindow *label = findOptionsStaticText( "VideoParent", "GUI:AntiAliasing" );
+	GameWindow *combo = findOptionsWindow( "ComboBoxAntiAliasing" );
+	GameWindow *slider = findOptionsWindow( "SliderGamma" );
+	GameWindow *sliderLabel = findOptionsWindow( "GammaLabel" );
+	GameWindow *resLabel = findOptionsWindow( "ResolutionLabel" );
+	GameWindow *resCombo = findOptionsWindow( "ComboBoxResolution" );
+	GameWindow *detailCombo = findOptionsWindow( "ComboBoxDetail" );
+	GameWindow *const needed[] = { video, label, combo, slider, sliderLabel, resLabel, resCombo, detailCombo };
+	for( Int i = 0; i < (Int)( sizeof( needed ) / sizeof( needed[ 0 ] ) ); ++i )
+	{
+		if( !needed[ i ] || optionsHome.find( needed[ i ] ) == optionsHome.end() )
+			return;
+	}
+	OptionsHomeRect &vr = optionsHome[ video ];
+	const OptionsHomeRect &sr = optionsHome[ slider ];
+	const OptionsHomeRect &slr = optionsHome[ sliderLabel ];
+	const OptionsHomeRect &rlr = optionsHome[ resLabel ];
+	const OptionsHomeRect &rcr = optionsHome[ resCombo ];
+	const Int bottomMargin = vr.y + vr.h - ( sr.y + sr.h );
+	const Int labelToCombo = rcr.y - ( rlr.y + rlr.h );
+	const OptionsHomeRect &dcr = optionsHome[ detailCombo ];
+	const Int controlToLabel = slr.y - ( dcr.y + dcr.h );   // detail's combo box to brightness's label
+
+	OptionsHomeRect &lr = optionsHome[ label ];
+	lr.x = slr.x;
+	lr.y = sr.y + sr.h + MAX( 0, controlToLabel );
+	lr.w = slr.w;
+	lr.h = slr.h;
+	OptionsHomeRect &cr = optionsHome[ combo ];
+	cr.x = rcr.x;
+	cr.y = lr.y + lr.h + labelToCombo;
+	cr.w = rcr.w;
+	cr.h = rcr.h;
+	vr.h = cr.y + cr.h + bottomMargin - vr.y;
 }
 
 // before the combo boxes are filled: a list row takes its height from the font
@@ -1333,7 +1398,17 @@ static void layoutOptionsMenuForTouch()
 			ph.h -= crop;
 			optionsHeaderCrop[ g ] = crop;
 		}
+		placeOptionsAntiAliasing();
 		growOptionsCombos();
+	}
+	if( GameWindow *combo = findOptionsWindow( "ComboBoxAntiAliasing" ) )
+		combo->winHide( FALSE );
+	if( GameWindow *label = findOptionsStaticText( "VideoParent", "GUI:AntiAliasing" ) )
+	{
+		label->winHide( FALSE );
+		// left-aligned like the other labels of the group (the stock one is centred)
+		if( TextData *text = (TextData *)label->winGetUserData() )
+			text->centered = FALSE;
 	}
 	for( Int g = 0; g < OPTIONS_TAB_COUNT; ++g )
 	{
@@ -1691,6 +1766,20 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 	GadgetComboBoxReset(comboBoxAntiAliasing);
 	AsciiString temp;
 	Int i=0;
+#if defined(__ANDROID__)
+	// Off / MSAA 2x / MSAA 4x / FXAA (saveOptions)
+	GadgetComboBoxAddEntry( comboBoxAntiAliasing, TheGameText->FETCH_OR_SUBSTITUTE( "GUI:AntiAliasing0", L"Off" ), color );
+	// named by method: the stock names for these ("Low", "High") say nothing next to FXAA
+	GadgetComboBoxAddEntry( comboBoxAntiAliasing, UnicodeString( L"MSAA 2x" ), color );
+	GadgetComboBoxAddEntry( comboBoxAntiAliasing, UnicodeString( L"MSAA 4x" ), color );
+	GadgetComboBoxAddEntry( comboBoxAntiAliasing, UnicodeString( L"FXAA" ), color );
+	{
+		Int msaaSamples = 0;
+		Bool fxaa = FALSE;
+		pref->getMobileAntiAliasing( msaaSamples, fxaa );
+		GadgetComboBoxSetSelectedPos( comboBoxAntiAliasing, fxaa ? 3 : msaaSamples >= 4 ? 2 : msaaSamples >= 2 ? 1 : 0 );
+	}
+#else
 	for (; i < OptionPreferences::AntiAliasingMode_Count; ++i)
 	{
 		temp.format("GUI:AntiAliasing%d", i);
@@ -1717,6 +1806,7 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 		TheWritableGlobalData->m_antiAliasLevel = pos = 0;
 	}
 	GadgetComboBoxSetSelectedPos(comboBoxAntiAliasing, pos);
+#endif
 
 	// get resolution from saved preferences file
 	AsciiString selectedResolution = (*pref) ["Resolution"];

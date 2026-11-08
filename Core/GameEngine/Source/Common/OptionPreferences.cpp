@@ -79,6 +79,23 @@ WW3D::MultiSampleModeEnum OptionPreferences::getAntiAliasing() const
 	return level;
 }
 
+#if defined(__ANDROID__)
+const char *const OptionPreferences::MobileAntiAliasingFxaa = "FXAA";
+
+void OptionPreferences::getMobileAntiAliasing(Int &msaaSamples, Bool &fxaa) const
+{
+	msaaSamples = 0;
+	fxaa = FALSE;
+	OptionPreferences::const_iterator it = find("AntiAliasing");
+	if (it == end())
+		return;
+	if (it->second.compareNoCase(MobileAntiAliasingFxaa) == 0)
+		fxaa = TRUE;
+	else
+		msaaSamples = highestBit(clamp(0, atoi(it->second.str()), (int)WW3D::MULTISAMPLE_MODE_8X));
+}
+#endif
+
 TextureFilterClass::TextureFilterMode OptionPreferences::getTextureFilterMode() const
 {
 	OptionPreferences::const_iterator it = find("TextureFilter");

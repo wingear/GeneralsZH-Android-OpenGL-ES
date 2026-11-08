@@ -124,6 +124,9 @@ public:
 
 	void recreateWindowLayouts();
 
+	// GeneralsX @performance Codex 03/11/2026 Reduce only the shell scene behind covering menus.
+	Bool isBackgroundObscured() const;
+
 	void showShellMap(Bool useShellMap );										///< access function to turn on and off the shell map
 
 	void hide( Bool hide );																	///< show/hide all shell layouts

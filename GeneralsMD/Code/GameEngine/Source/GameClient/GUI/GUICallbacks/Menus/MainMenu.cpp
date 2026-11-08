@@ -75,6 +75,7 @@
 #include "GameNetwork/GameSpy/MainMenuUtils.h"
 
 #include "GameClient/InGameUI.h"
+#include "GameClient/SoloAchievements.h"
 
 // GeneralsX @feature BenderAI 21/04/2026 In-game update checker for tagged release builds
 #ifdef SAGE_UPDATE_CHECK
@@ -715,6 +716,7 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 #if defined(__ANDROID__)
 	layoutMainMenuForTouch();
 #endif
+	SoloAchievements::createButton( parentMainMenu );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -722,6 +724,7 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 //-------------------------------------------------------------------------------------------------
 void MainMenuShutdown( WindowLayout *layout, void *userData )
 {
+	SoloAchievements::shutdown();
 	if (!startGame)
 		isShuttingDown = TRUE;
 	if (fallbackCreditLabel)
@@ -1662,6 +1665,12 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 
 			GameWindow *control = (GameWindow *)mData1;
 			Int controlID = control->winGetWindowId();
+
+			if( !buttonPushed && SoloAchievements::handleButton( controlID ) )
+			{
+				buttonPushed = TRUE;
+				break;
+			}
 
 			if(buttonPushed)
 				break;

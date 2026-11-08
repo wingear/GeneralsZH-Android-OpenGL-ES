@@ -2056,6 +2056,11 @@ void WW3D::Set_MSAA_Mode(MultiSampleModeEnum mode)
 	}
 }
 
+void WW3D::Set_Backend_Anti_Aliasing(int msaaSamples, bool fxaa)
+{
+	DX8Wrapper::Set_Backend_Anti_Aliasing(msaaSamples, fxaa);
+}
+
 WW3D::MultiSampleModeEnum WW3D::Get_MSAA_Mode()
 {
 	D3DMULTISAMPLE_TYPE type = DX8Wrapper::Get_MSAA_Mode();
