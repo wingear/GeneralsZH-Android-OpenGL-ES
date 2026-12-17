@@ -45,6 +45,7 @@
 #include "GameClient/WindowLayout.h"
 #include "GameClient/Gadget.h"
 #include "GameClient/Shell.h"
+#include "GameClient/MobileSkirmishLayout.h"
 #include "GameClient/ShellHooks.h"
 #include "GameClient/KeyDefs.h"
 #include "GameClient/GameWindowManager.h"
@@ -1164,10 +1165,12 @@ void skirmishUpdateSlotList()
       GadgetStaticTextSetText(textEntryMapDisplay, it->second.m_displayName);
     }
     GadgetTextEntrySetText( textEntryPlayerName, TheSkirmishGameInfo->getSlot(0)->getName() );
+    MobileSkirmishLayout::constrainSlots();
     UpdateSlotList( TheSkirmishGameInfo, comboBoxPlayer,
 										comboBoxColor, comboBoxPlayerTemplate,
 									  comboBoxTeam, nullptr, buttonStart, buttonMapStartPosition );
 		updateMapStartSpots(TheSkirmishGameInfo, buttonMapStartPosition, FALSE);
+    MobileSkirmishLayout::refresh();
     doUpdateSlotList = TRUE;
   }
 }
@@ -1238,6 +1241,8 @@ void updateSkirmishGameOptions()
 		}
 	}
 
+  MobileSkirmishLayout::constrainSlots();
+  MobileSkirmishLayout::refresh();
   GadgetCheckBoxSetChecked( checkBoxLimitSuperweapons, TheSkirmishGameInfo->getSuperweaponRestriction() != 0 );
   Int itemCount = GadgetComboBoxGetLength(comboBoxStartingCash);
   Int index = 0;
@@ -1313,6 +1318,15 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
 	TheSkirmishGameInfo->setSlot(1, gSlot);
 
 	ParseAsciiStringToGameInfo(TheSkirmishGameInfo, prefs.getSlotList());
+#if defined(__ANDROID__)
+	// GeneralsX @feature Codex 08/11/2026 Begin with the local player only;
+	// opponents are added explicitly through the next empty card.
+	for( Int i = 1; i < MAX_SLOTS; ++i )
+	{
+		TheSkirmishGameInfo->getSlot(i)->setState(SLOT_CLOSED);
+		TheSkirmishGameInfo->getSlot(i)->setStartPos(-1);
+	}
+#endif
 	TheSkirmishGameInfo->setSeed(GetTickCount());
 
 	UnsignedInt isPreorder = 0;
@@ -1380,6 +1394,7 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
 //	TheShell->registerWithAnimateManager(buttonExit, WIN_ANIMATION_SLIDE_RIGHT, TRUE, 1);
   doUpdateSlotList = TRUE;
   skirmishUpdateSlotList();
+	MobileSkirmishLayout::init( parentSkirmishGameOptions );
 	justEntered = TRUE;
 	initialGadgetDelay = 2;
 	GameWindow *win = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("SkirmishGameOptionsMenu.wnd:SubParent"));
@@ -1394,6 +1409,7 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
 static void shutdownComplete( WindowLayout *layout )
 {
 
+	MobileSkirmishLayout::shutdown();
 	// hide the layout
 	layout->hide( TRUE );
   TheShell->shutdownComplete( layout );
@@ -1604,6 +1620,12 @@ WindowMsgHandledType SkirmishGameOptionsMenuSystem( GameWindow *window, Unsigned
 ///				static NameKeyType buttonResetFPSID = TheNameKeyGenerator->nameToKey( "SkirmishGameOptionsMenu.wnd:ButtonResetFPS" );
 				if(buttonPushed)
 					break;
+				if( MobileSkirmishLayout::addPlayer(controlID) )
+				{
+					sandboxOk = FALSE;
+					skirmishUpdateSlotList();
+					break;
+				}
 				if ( controlID == buttonExitID )
 				{
 					buttonPushed = TRUE;

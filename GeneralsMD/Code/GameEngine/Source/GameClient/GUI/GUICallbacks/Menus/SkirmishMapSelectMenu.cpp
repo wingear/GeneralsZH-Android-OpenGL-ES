@@ -30,6 +30,7 @@
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "GameClient/MobileSkirmishLayout.h"
 #include "Common/GameEngine.h"
 #include "Common/MessageStream.h"
 #include "Common/UserPreferences.h"
@@ -242,6 +243,8 @@ void showSkirmishGameOptionsUnderlyingGUIElements( Bool show )
 
 	win	= TheWindowManager->winGetWindowFromId( parent, TheNameKeyGenerator->nameToKey("SkirmishGameOptionsMenu.wnd:ButtonBack") );
 	win->winEnable( show );
+
+	if( show ) MobileSkirmishLayout::refresh();
 }
 
 //-------------------------------------------------------------------------------------------------
