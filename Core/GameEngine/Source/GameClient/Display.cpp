@@ -29,11 +29,18 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "GameClient/Display.h"
+#include "GameClient/CampaignMovieSkip.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/VideoPlayer.h"
 #include "GameClient/DisplayStringManager.h"
 #include "GameClient/GameText.h"
 #include "GameClient/GlobalLanguage.h"
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+#include "Common/GlobalData.h"
+#include "GameClient/InGameUI.h"
+#include "GameClient/MobileSafeArea.h"
+#include "GameLogic/GameLogic.h"
+#endif
 //#include "GameLogic/ScriptEngine.h"
 //#include "GameLogic/GameLogic.h"
 
@@ -273,6 +280,9 @@ void Display::playMovie( AsciiString movieName)
 
 void Display::stopMovie()
 {
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+	CampaignMovieSkip::setEnabled(FALSE);
+#endif
 	delete m_videoBuffer;
 	m_videoBuffer = nullptr;
 
@@ -303,6 +313,13 @@ void Display::update()
 {
 	if ( m_videoStream && m_videoBuffer )
 	{
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+		if (CampaignMovieSkip::consumeRequest())
+		{
+			stopMovie();
+			return;
+		}
+#endif
 		if ( m_videoStream->isFrameReady())
 		{
 			m_videoStream->frameDecompress();
@@ -369,6 +386,239 @@ Bool Display::isMoviePlaying()
 {
 	return m_videoStream != nullptr && m_videoBuffer != nullptr;
 }
+
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+namespace
+{
+	const UnsignedInt HOLD_TIME_MS = 2000;
+	const UnsignedInt HOLD_REWIND_MS = 220;
+	const UnsignedInt FADE_TO_BLACK_MS = 250;
+	const UnsignedInt FADE_FROM_BLACK_MS = 350;
+
+	enum class SkipFade { None, Darkening, Covered, WaitingForScene, Revealing };
+	SkipFade s_skipFade = SkipFade::None;
+	UnsignedInt s_skipFadeStarted = 0;
+	Bool s_campaignMovieSkipEnabled = FALSE;
+	Bool s_scriptedScene = FALSE;
+	Bool s_fastForwardScene = FALSE;
+	Bool s_fastForwardHintPending = FALSE;
+	Bool s_campaignMovieTouchHeld = FALSE;
+	UnsignedInt s_campaignMovieTouchStarted = 0;
+	UnsignedInt s_holdReleasedAt = 0;
+	Real s_releasedHoldProgress = 0.0f;
+	DisplayString *s_campaignMovieSkipHint = nullptr;
+
+	Real timeFraction( UnsignedInt now, UnsignedInt started, UnsignedInt duration )
+	{
+		return MIN(1.0f, Real(now - started) / Real(duration));
+	}
+
+	Real smoothFade( Real fraction )
+	{
+		return fraction * fraction * (3.0f - 2.0f * fraction);
+	}
+
+	Bool isScriptedCampaignScene()
+	{
+		return TheDisplay && TheGameLogic && TheInGameUI && TheGlobalData &&
+			TheGameLogic->getGameMode() == GAME_SINGLE_PLAYER &&
+			!TheGameLogic->isLoadingMap() && !TheGameLogic->isGamePaused() &&
+			!TheGlobalData->m_loadScreenRender && !TheInGameUI->getInputEnabled();
+	}
+
+	void clearSkipHint()
+	{
+		if (!s_campaignMovieSkipHint)
+			return;
+		TheDisplayStringManager->freeDisplayString(s_campaignMovieSkipHint);
+		s_campaignMovieSkipHint = nullptr;
+	}
+}
+
+Bool CampaignMovieSkip::isEnabled()
+{
+	return s_campaignMovieSkipEnabled || s_scriptedScene;
+}
+
+// GeneralsX @feature Codex 11/12/2026 Hold a finger for two seconds to skip a campaign video.
+void CampaignMovieSkip::setEnabled( Bool enabled )
+{
+	s_campaignMovieSkipEnabled = enabled;
+	s_campaignMovieTouchHeld = FALSE;
+	s_releasedHoldProgress = 0.0f;
+	if (!enabled)
+		clearSkipHint();
+}
+
+void CampaignMovieSkip::setTouchHeld( Bool held )
+{
+	if (s_skipFade != SkipFade::None)
+		return;
+
+	const UnsignedInt now = timeGetTime();
+	if (held && isEnabled())
+	{
+		s_campaignMovieTouchHeld = TRUE;
+		s_campaignMovieTouchStarted = now;
+		s_releasedHoldProgress = 0.0f;
+	}
+	else if (s_campaignMovieTouchHeld)
+	{
+		s_releasedHoldProgress = timeFraction(now, s_campaignMovieTouchStarted, HOLD_TIME_MS);
+		s_holdReleasedAt = now;
+		s_campaignMovieTouchHeld = FALSE;
+	}
+}
+
+// GeneralsX @feature Codex 12/12/2026 Complete the fade before letting the current scene end.
+Bool CampaignMovieSkip::consumeRequest()
+{
+	if (!isEnabled())
+		return FALSE;
+
+	if (s_skipFade == SkipFade::Covered)
+	{
+		s_skipFade = SkipFade::WaitingForScene;
+		return TRUE;
+	}
+
+	const UnsignedInt now = timeGetTime();
+	if (s_skipFade == SkipFade::None && s_campaignMovieTouchHeld &&
+		now - s_campaignMovieTouchStarted >= HOLD_TIME_MS)
+	{
+		s_campaignMovieTouchHeld = FALSE;
+		s_releasedHoldProgress = 0.0f;
+		s_skipFade = SkipFade::Darkening;
+		s_skipFadeStarted = now;
+	}
+	return FALSE;
+}
+
+// GeneralsX @feature Codex 12/12/2026 Advance scripted scenes until the map restores player control.
+void CampaignMovieSkip::updateScriptedScene()
+{
+	const Bool scene = !s_campaignMovieSkipEnabled && isScriptedCampaignScene();
+	if (scene != s_scriptedScene)
+	{
+		s_scriptedScene = scene;
+		s_fastForwardScene = FALSE;
+		s_fastForwardHintPending = FALSE;
+		s_campaignMovieTouchHeld = FALSE;
+		s_releasedHoldProgress = 0.0f;
+		if (!isEnabled())
+			clearSkipHint();
+	}
+	if (scene && !s_fastForwardScene && consumeRequest())
+	{
+		if (trySkipScriptedScene())
+		{
+			s_scriptedScene = FALSE;
+			s_campaignMovieTouchHeld = FALSE;
+			clearSkipHint();
+			return;
+		}
+		s_fastForwardScene = TRUE;
+		s_fastForwardHintPending = TRUE;
+	}
+}
+
+Bool CampaignMovieSkip::isFastForwarding()
+{
+	return s_fastForwardScene && !s_campaignMovieSkipEnabled && isScriptedCampaignScene();
+}
+
+Bool CampaignMovieSkip::shouldOmitSceneRender()
+{
+	return isFastForwarding() && !s_fastForwardHintPending;
+}
+
+static void drawSkipHint( Bool skipping )
+{
+	const Int height = TheDisplay->getHeight();
+	const Int width = TheDisplay->getWidth();
+	if (!s_campaignMovieSkipHint)
+	{
+		s_campaignMovieSkipHint = TheDisplayStringManager->newDisplayString();
+		Bool hasTranslation = FALSE;
+		const UnicodeString text = TheGameText->fetch("GUI:CampaignMovieHoldToSkip", &hasTranslation);
+		if (hasTranslation)
+			s_campaignMovieSkipHint->setText(text);
+		else
+			s_campaignMovieSkipHint->setText(L"Hold for 2 seconds to skip");
+		s_campaignMovieSkipHint->setFont(TheFontLibrary->getFont("Arial", MAX(14, height / 36), TRUE));
+	}
+	if (skipping)
+		s_campaignMovieSkipHint->setText(L"Skipping...");
+
+	Int textWidth, textHeight;
+	s_campaignMovieSkipHint->getSize(&textWidth, &textHeight);
+	const MobileSafeInsets insets = getMobileSafeInsets(width, height);
+	const Int margin = MAX(8, height / 45);
+	const Int padding = MAX(4, margin / 2);
+	const Int barHeight = skipping ? 0 : MAX(3, height / 150);
+	const Int x = width - insets.right - margin - textWidth - padding;
+	const Int y = insets.top + margin + padding;
+	const Int barY = y + textHeight + padding / 2;
+	const UnsignedInt now = timeGetTime();
+	Real progress = s_releasedHoldProgress * (1.0f - smoothFade(timeFraction(now, s_holdReleasedAt, HOLD_REWIND_MS)));
+	if (s_campaignMovieTouchHeld)
+		progress = timeFraction(now, s_campaignMovieTouchStarted, HOLD_TIME_MS);
+	else if (s_skipFade == SkipFade::Darkening)
+		progress = 1.0f;
+	const Int filledWidth = Real(textWidth) * progress;
+	TheDisplay->drawFillRect(x - padding, y - padding, textWidth + 2 * padding,
+		barY + barHeight - y + 2 * padding, GameMakeColor(0, 0, 0, 200));
+	s_campaignMovieSkipHint->draw(x, y, GameMakeColor(255, 255, 255, 255), 0, 0, 0);
+	if (skipping)
+		return;
+	TheDisplay->drawFillRect(x, barY, textWidth, barHeight, GameMakeColor(100, 110, 125, 255));
+	if (filledWidth > 0)
+		TheDisplay->drawFillRect(x, barY, filledWidth, barHeight, GameMakeColor(235, 190, 86, 255));
+}
+
+void CampaignMovieSkip::drawHint()
+{
+	if (isEnabled() && (s_skipFade == SkipFade::None || s_skipFade == SkipFade::Darkening))
+		drawSkipHint(FALSE);
+}
+
+void CampaignMovieSkip::drawTransition( Bool canReveal )
+{
+	if (s_skipFade == SkipFade::None)
+		return;
+
+	const UnsignedInt now = timeGetTime();
+	if (canReveal && !isFastForwarding() &&
+		(s_skipFade == SkipFade::WaitingForScene || (s_skipFade == SkipFade::Covered && !isEnabled())))
+	{
+		s_skipFade = SkipFade::Revealing;
+		s_skipFadeStarted = now;
+	}
+
+	Real opacity = 1.0f;
+	if (s_skipFade == SkipFade::Darkening)
+	{
+		opacity = smoothFade(timeFraction(now, s_skipFadeStarted, FADE_TO_BLACK_MS));
+		if (opacity >= 1.0f)
+			s_skipFade = SkipFade::Covered;
+	}
+	else if (s_skipFade == SkipFade::Revealing)
+	{
+		opacity = 1.0f - smoothFade(timeFraction(now, s_skipFadeStarted, FADE_FROM_BLACK_MS));
+		if (opacity <= 0.0f)
+			s_skipFade = SkipFade::None;
+	}
+
+	if (opacity > 0.0f)
+		TheDisplay->drawFillRect(0, 0, TheDisplay->getWidth(), TheDisplay->getHeight(),
+			GameMakeColor(0, 0, 0, UnsignedByte(255.0f * opacity)));
+	if (s_fastForwardHintPending && s_skipFade == SkipFade::WaitingForScene)
+	{
+		drawSkipHint(TRUE);
+		s_fastForwardHintPending = FALSE;
+	}
+}
+#endif
 
 //============================================================================
 // Display::setDebugDisplayCallback

@@ -76,6 +76,7 @@
 #include "GameLogic/ScriptEngine.h"
 #include "GameLogic/VictoryConditions.h"
 #include "GameClient/Display.h"
+#include "GameClient/CampaignMovieSkip.h"
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/WindowLayout.h"
 #include "GameClient/GameWindowManager.h"
@@ -733,6 +734,10 @@ void PlayMovieAndBlock(AsciiString movieTitle)
 
 	GameWindow *movieWindow = s_blankLayout->getFirstWindow();
 	TheWritableGlobalData->m_loadScreenRender = TRUE;
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+	// GeneralsX @feature Codex 11/12/2026 Offer hold-to-skip for campaign outro videos.
+	CampaignMovieSkip::setEnabled(TRUE);
+#endif
 	while (videoStream->frameIndex() < videoStream->frameCount() - 1)
 	{
 		// TheSuperHackers @feature User can now skip video by pressing ESC
@@ -748,6 +753,10 @@ void PlayMovieAndBlock(AsciiString movieTitle)
 		}
 
 		TheGameEngine->serviceWindowsOS();
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+		if (CampaignMovieSkip::consumeRequest())
+			break;
+#endif
 
 		if(!videoStream->isFrameReady())
 		{
@@ -766,6 +775,9 @@ void PlayMovieAndBlock(AsciiString movieTitle)
 
 		TheDisplay->draw();
 	}
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+	CampaignMovieSkip::setEnabled(FALSE);
+#endif
 	TheWritableGlobalData->m_loadScreenRender = FALSE;
 	movieWindow->winGetInstanceData()->setVideoBuffer(nullptr);
 

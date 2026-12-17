@@ -53,6 +53,7 @@
 #include "GameClient/ControlBar.h"
 #include "GameClient/Diplomacy.h"
 #include "GameClient/Display.h"
+#include "GameClient/CampaignMovieSkip.h"
 #include "GameClient/DisplayStringManager.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/DrawGroupInfo.h"
@@ -812,6 +813,11 @@ Bool GameClient::isMovieAbortRequested()
 	{
 		TheGameEngine->serviceWindowsOS();
 	}
+
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+	if (TheDisplay && CampaignMovieSkip::consumeRequest())
+		return TRUE;
+#endif
 
 	// TheSuperHackers @feature User can skip video by pressing ESC
 	if (TheKeyboard)

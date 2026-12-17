@@ -50,6 +50,7 @@
 #include "Common/GlobalData.h"
 #include "GameClient/View.h"
 #include "GameClient/Display.h"
+#include "GameClient/CampaignMovieSkip.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/Shell.h"
 #include "GameClient/ControlBarMobileLayout.h"
@@ -207,6 +208,9 @@ struct TouchState {
 };
 
 TouchState s_touch;
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+SDL_FingerID s_campaignMovieFinger = 0;
+#endif
 
 // Трейс постройки для безглазой верификации жестов через logcat (adb-прогоны).
 #if defined(__ANDROID__)
@@ -921,6 +925,9 @@ void SDL3GameEngine::reset(void)
  */
 void SDL3GameEngine::update(void)
 {
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+	CampaignMovieSkip::updateScriptedScene();
+#endif
 	pollSDL3Events();
 #ifdef SAGE_MOBILE
 	// Pause sim + render while backgrounded OR inactive (see iosLifecycleWatcher).
@@ -933,6 +940,9 @@ void SDL3GameEngine::update(void)
 		SDL_Delay(50);
 		return;
 	}
+#endif
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+	CampaignMovieSkip::updateScriptedScene();
 #endif
 	GameEngine::update();
 }
@@ -1014,6 +1024,10 @@ void SDL3GameEngine::pollSDL3Events(void)
 
 			case SDL_EVENT_WINDOW_FOCUS_LOST:
 				m_IsActive = false;
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+				if (TheDisplay)
+					CampaignMovieSkip::setTouchHeld(FALSE);
+#endif
 				if (m_IsTextInputActive) {
 					SDL_StopTextInput(m_SDLWindow);
 					m_IsTextInputActive = false;
@@ -1029,6 +1043,10 @@ void SDL3GameEngine::pollSDL3Events(void)
 			// and mouse state pause cleanly (the render gate lives in update()).
 			case SDL_EVENT_DID_ENTER_BACKGROUND:
 				m_IsActive = false;
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+				if (TheDisplay)
+					CampaignMovieSkip::setTouchHeld(FALSE);
+#endif
 				if (TheMouse) {
 					TheMouse->loseFocus();
 				}
@@ -1107,6 +1125,24 @@ void SDL3GameEngine::pollSDL3Events(void)
 			case SDL_EVENT_FINGER_MOTION:
 			case SDL_EVENT_FINGER_UP:
 			case SDL_EVENT_FINGER_CANCELED:
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+				// GeneralsX @feature Codex 11/12/2026 Consume the skipping finger through release.
+				if (s_campaignMovieFinger && event.tfinger.fingerID == s_campaignMovieFinger) {
+					if (event.type == SDL_EVENT_FINGER_UP || event.type == SDL_EVENT_FINGER_CANCELED) {
+						s_campaignMovieFinger = 0;
+						if (TheDisplay)
+							CampaignMovieSkip::setTouchHeld(FALSE);
+					}
+					break;
+				}
+				if (TheDisplay && CampaignMovieSkip::isEnabled()) {
+					if (event.type == SDL_EVENT_FINGER_DOWN && m_IsActive && !s_campaignMovieFinger) {
+						s_campaignMovieFinger = event.tfinger.fingerID;
+						CampaignMovieSkip::setTouchHeld(TRUE);
+					}
+					break;
+				}
+#endif
 				if (TheMouse && m_SDLWindow) {
 					SDL3Mouse* mouse = dynamic_cast<SDL3Mouse*>(TheMouse);
 					if (mouse) {

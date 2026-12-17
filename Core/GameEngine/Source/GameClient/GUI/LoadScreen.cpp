@@ -67,6 +67,7 @@
 #include "Common/PlayerTemplate.h"
 #include "GameClient/CampaignManager.h"
 #include "GameClient/Display.h"
+#include "GameClient/CampaignMovieSkip.h"
 #include "GameClient/GadgetProgressBar.h"
 #include "GameClient/GadgetStaticText.h"
 #include "GameClient/GameClient.h"
@@ -539,6 +540,10 @@ void SinglePlayerLoadScreen::init( GameInfo *game )
 
 		Int progressUpdateCount = m_videoStream->frameCount() / FRAME_FUDGE_ADD;
 		Int shiftedPercent = -FRAME_FUDGE_ADD + 1;
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+		// GeneralsX @feature Codex 11/12/2026 Keep the skip gesture active during the mission briefing.
+		CampaignMovieSkip::setEnabled(TRUE);
+#endif
 		while (m_videoStream->frameIndex() < m_videoStream->frameCount() - 1 )
 		{
 			if (GameClient::isMovieAbortRequested())
@@ -590,6 +595,9 @@ void SinglePlayerLoadScreen::init( GameInfo *game )
 			TheDisplay->draw();
 		}
 
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+		CampaignMovieSkip::setEnabled(FALSE);
+#endif
 #if !RTS_GENERALS
 		// let the background image show through
 		m_videoStream->close();
@@ -1062,6 +1070,9 @@ void ChallengeLoadScreen::init( GameInfo *game )
 
 		Int progressUpdateCount = m_videoStream->frameCount() / FRAME_FUDGE_ADD;
 		Int shiftedPercent = -FRAME_FUDGE_ADD + 1;
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+		CampaignMovieSkip::setEnabled(TRUE);
+#endif
 		while (m_videoStream->frameIndex() < m_videoStream->frameCount() - 1 )
 		{
 			if (GameClient::isMovieAbortRequested())
@@ -1111,6 +1122,9 @@ void ChallengeLoadScreen::init( GameInfo *game )
 
 			TheAudio->update();
 		}
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+		CampaignMovieSkip::setEnabled(FALSE);
+#endif
 	}
 	else
 	{

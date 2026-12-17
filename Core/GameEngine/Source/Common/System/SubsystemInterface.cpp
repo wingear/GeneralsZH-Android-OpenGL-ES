@@ -209,7 +209,9 @@ void SubsystemInterfaceList::resetAll()
 //	for (SubsystemList::iterator it = m_subsystems.begin(); it != m_subsystems.end(); ++it)
 	for (SubsystemList::reverse_iterator it = m_subsystems.rbegin(); it != m_subsystems.rend(); ++it)
 	{
+		fprintf(stderr, "[SOLO_EXIT_TRACE] subsystem %s begin\n", (*it)->getName().str()); fflush(stderr);
 		(*it)->reset();
+		fprintf(stderr, "[SOLO_EXIT_TRACE] subsystem %s end\n", (*it)->getName().str()); fflush(stderr);
 	}
 }
 

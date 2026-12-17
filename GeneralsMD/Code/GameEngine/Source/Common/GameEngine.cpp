@@ -88,6 +88,7 @@
 #include "GameLogic/ObjectCreationList.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/GameLogic.h"
+#include "GameClient/CampaignMovieSkip.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/RankInfo.h"
 #include "GameLogic/ScriptEngine.h"
@@ -901,11 +902,14 @@ void GameEngine::reset()
 /// -----------------------------------------------------------------------------------------------
 void GameEngine::resetSubsystems()
 {
+	fprintf(stderr, "[SOLO_EXIT_TRACE] GameLogic reset begin\n"); fflush(stderr);
 	// TheSuperHackers @fix xezon 09/06/2025 Reset GameLogic first to purge all world objects early.
 	// This avoids potentially catastrophic issues when objects and subsystems have cross dependencies.
 	TheGameLogic->reset();
+	fprintf(stderr, "[SOLO_EXIT_TRACE] GameLogic reset end\n"); fflush(stderr);
 
 	TheSubsystemList->resetAll();
+	fprintf(stderr, "[SOLO_EXIT_TRACE] Subsystems reset end\n"); fflush(stderr);
 }
 
 /// -----------------------------------------------------------------------------------------------
@@ -946,6 +950,10 @@ Bool GameEngine::canUpdateNetworkGameLogic()
 /// -----------------------------------------------------------------------------------------------
 Bool GameEngine::canUpdateRegularGameLogic()
 {
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+	if (CampaignMovieSkip::isFastForwarding())
+		return TRUE;
+#endif
 	const Bool enabled = TheFramePacer->isLogicTimeScaleEnabled();
 	const Int logicTimeScaleFps = TheFramePacer->getLogicTimeScaleFps();
 	const Int maxRenderFps = TheFramePacer->getFramesPerSecondLimit();

@@ -28,6 +28,7 @@
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "GameClient/CampaignMovieSkip.h"
 
 #include "Common/AudioAffect.h"
 #include "Common/AudioHandleSpecialValues.h"
@@ -65,6 +66,7 @@
 
 #include "GameLogic/AI.h"
 #include "GameLogic/AISkirmishPlayer.h"
+#include "GameLogic/GameLogic.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/CaveContain.h"
@@ -2778,7 +2780,104 @@ void ScriptActions::doTeamFlash(const AsciiString& teamName, Int timeInSeconds, 
 void ScriptActions::doMoviePlayFullScreen(const AsciiString& movieName)
 {
 	TheDisplay->playMovie(movieName);
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+	// GeneralsX @feature Codex 11/12/2026 Allow touch skipping for scripted campaign videos.
+	if (TheGameLogic->getGameMode() == GAME_SINGLE_PLAYER && TheDisplay->isMoviePlaying())
+		CampaignMovieSkip::setEnabled(TRUE);
+#endif
 }
+
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+namespace
+{
+void runNamedSkipAction(ScriptAction::ScriptActionType type, const char *name)
+{
+	ScriptAction *action = newInstance(ScriptAction)(type);
+	action->getParameter(0)->friend_setString(name);
+	TheScriptEngine->friend_executeAction(action);
+	deleteInstance(action);
+}
+
+void runMissionHandoff(ScriptAction *actions)
+{
+	ScriptAction *action = actions->duplicate();
+	while (action)
+	{
+		ScriptAction *next = action->getNext();
+		action->setNextAction(nullptr);
+		switch (action->getActionType())
+		{
+			case ScriptAction::SET_MILLISECOND_TIMER:
+			case ScriptAction::SHOW_MILITARY_CAPTION:
+			case ScriptAction::SPEECH_PLAY:
+				break;
+			default:
+				TheScriptEngine->friend_executeAction(action);
+				break;
+		}
+		deleteInstance(action);
+		action = next;
+	}
+}
+}
+
+// GeneralsX @feature Codex 12/12/2026 Reuse the retail USA opening's cleanup and control handoff.
+Bool CampaignMovieSkip::trySkipScriptedScene()
+{
+	const Mission *mission = TheCampaignManager->getCurrentMission();
+	if (!mission || mission->m_movieLabel.compareNoCase("MD_USA01") != 0)
+		return FALSE;
+
+	const Script *cleanup = TheScriptEngine->findScriptByName("CINE_ReturnToPlayerLocation");
+	const Script *setup = TheScriptEngine->findScriptByName("Start_Mission_Intro");
+	const Script *handoff = TheScriptEngine->findScriptByName("Give Player The Game");
+	const Script *controls = TheScriptEngine->findScriptByName("ReturnToPlayerControl");
+	const Script *briefingSetup = TheScriptEngine->findScriptByName("Setup Phase One Breifing");
+	const Script *briefing = TheScriptEngine->findScriptByName("Mission Breifing One");
+	const Waypoint *destination = TheTerrainLogic->getWaypointByName("StartGame_MoveTo");
+	if (!cleanup || !cleanup->getAction() || !setup || !setup->getAction() ||
+		!handoff || !handoff->isActive() || !handoff->getAction() ||
+		!controls || !controls->getAction() || !briefingSetup || !briefingSetup->getAction() ||
+		!briefing || !briefing->getAction() || !destination)
+		return FALSE;
+
+	for (const char *group : { "CINEMATIC INTRO Pt.01", "CINEMATIC INTRO Pt.02", "Cinematic Audio", "Camera_Intro_Start" })
+		runNamedSkipAction(ScriptAction::DISABLE_SCRIPT, group);
+
+	TheAudio->stopAudio(AudioAffect_All);
+	TheInGameUI->removeMilitarySubtitle();
+	TheDisplay->setCinematicTextFrames(0);
+
+	if (cleanup->isActive())
+	{
+		for (const char *actor : { "CINE_GLABike01", "CINE_RocketMan01", "CINE_BirdSound01",
+			"CINE_BirdSound02", "CINE_BirdSound03" })
+			runNamedSkipAction(ScriptAction::NAMED_DELETE, actor);
+		runMissionHandoff(cleanup->getAction());
+	}
+	runMissionHandoff(setup->getAction());
+
+	ScriptAction *clearFade = newInstance(ScriptAction)(ScriptAction::CAMERA_FADE_ADD);
+	for (Int i = 0; i < clearFade->getNumParameters(); ++i)
+	{
+		clearFade->getParameter(i)->friend_setInt(0);
+		clearFade->getParameter(i)->friend_setReal(0.0f);
+	}
+	TheScriptEngine->friend_executeAction(clearFade);
+	deleteInstance(clearFade);
+
+	// Resetting the angle afterwards cancels the queued pitch and zoom steps.
+	TheTacticalView->setAngle(0.0f);
+	TheTacticalView->resetCamera(destination->getLocation(), 0);
+	TheScriptEngine->friend_executeAction(handoff->getAction());
+	TheScriptEngine->friend_executeAction(controls->getAction());
+	runMissionHandoff(briefingSetup->getAction());
+	runNamedSkipAction(ScriptAction::DISABLE_SCRIPT, "Setup Phase One Breifing");
+	TheScriptEngine->friend_executeAction(briefing->getAction());
+	runNamedSkipAction(ScriptAction::DISABLE_SCRIPT, "Mission Breifing One");
+	return TRUE;
+}
+#endif
 
 //-------------------------------------------------------------------------------------------------
 /** doMoviePlayRadar */

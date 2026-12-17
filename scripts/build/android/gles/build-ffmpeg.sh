@@ -43,7 +43,7 @@ cd "$FFMPEG_SRC" || exit 1
 	--enable-demuxer=wav,mp3,bink \
 	--enable-parser=mpegaudio \
 	--enable-decoder=pcm_s16le,pcm_u8,pcm_s24le,adpcm_ima_wav,adpcm_ms,mp3,mp3float \
-	--enable-decoder=binkvideo,binkaudio_rdft,binkaudio_dct \
+	--enable-decoder=bink,binkaudio_rdft,binkaudio_dct \
 	> "$FFMPEG_SRC/configure.log" 2>&1 \
 	|| { tail -20 "$FFMPEG_SRC/configure.log"; echo "FFMPEG CONFIGURE FAILED"; exit 1; }
 

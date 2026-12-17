@@ -23,6 +23,7 @@
 
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/ScriptEngine.h"
+#include "GameClient/CampaignMovieSkip.h"
 
 #include "GameNetwork/NetworkDefs.h"
 #include "GameNetwork/NetworkInterface.h"
@@ -111,6 +112,10 @@ Bool FramePacer::isActualFramesPerSecondLimitEnabled() const
 
 Int FramePacer::getActualFramesPerSecondLimit() const
 {
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+	if (CampaignMovieSkip::isFastForwarding())
+		return RenderFpsPreset::UncappedFpsValue;
+#endif
 	return isActualFramesPerSecondLimitEnabled() ? getFramesPerSecondLimit() : RenderFpsPreset::UncappedFpsValue;
 }
 
@@ -204,6 +209,10 @@ Real FramePacer::getActualLogicTimeScaleRatio(LogicTimeQueryFlags flags) const
 
 Real FramePacer::getActualLogicTimeScaleOverFpsRatio(LogicTimeQueryFlags flags) const
 {
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+	if (CampaignMovieSkip::isFastForwarding() && getActualLogicTimeScaleFps(flags) > 0)
+		return 1.0f;
+#endif
 	// TheSuperHackers @info Clamps ratio to min 1, because the logic
 	// frame rate is currently capped by the render frame rate.
 	return min(1.0f, (Real)getActualLogicTimeScaleFps(flags) / getUpdateFps());

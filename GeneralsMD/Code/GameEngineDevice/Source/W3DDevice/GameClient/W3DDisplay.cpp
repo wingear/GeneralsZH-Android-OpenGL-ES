@@ -90,6 +90,7 @@ static void drawFramerateBar();
 #include "W3DDevice/GameClient/W3DVideoBuffer.h"
 #include "W3DDevice/GameClient/W3DShaderManager.h"
 #include "W3DDevice/GameClient/W3DDebugDisplay.h"
+#include "GameClient/CampaignMovieSkip.h"
 #include "W3DDevice/GameClient/W3DProjectedShadow.h"
 #include "W3DDevice/GameClient/W3DShroud.h"
 #include "WWMath/wwmath.h"
@@ -2041,6 +2042,14 @@ AGAIN:
 	/// @todo: I'm assuming the first view is our main 3D view.
 	W3DView *primaryW3DView=(W3DView *)getFirstView();
 
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+	// GeneralsX @performance Codex 12/12/2026 Keep camera steps running while omitting scene renders.
+	if (CampaignMovieSkip::shouldOmitSceneRender() && !TheFramePacer->isGameHalted())
+	{
+		primaryW3DView->updateCameraMovements();
+		return;
+	}
+#endif
 	if (!freezeTime && TheScriptEngine->isTimeFast())
 	{
 		primaryW3DView->updateCameraMovements();  // Update camera motion effects.
@@ -2141,8 +2150,14 @@ AGAIN:
 				if(TheGlobalData->m_loadScreenRender == TRUE)
 				{
 					TheInGameUI->draw();
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+					CampaignMovieSkip::drawHint();
+#endif
 					if( TheMouse )
 						TheMouse->draw();	//keep applying the current cursor style so it remains hidden if needed.
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+					CampaignMovieSkip::drawTransition(FALSE);
+#endif
 					{ MobileFrameProfile::Scope profile( MobileFrameProfile::Present ); WW3D::End_Render(); }
 					continue;
 				}
@@ -2181,6 +2196,9 @@ AGAIN:
 				}
 				// render letter box before debug display so debug info isn't hidden
 				renderLetterBox(now);
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+				CampaignMovieSkip::drawHint();
+#endif
 
 				// display cinematicText over the black
 				if( m_cinematicText != AsciiString::TheEmptyString && m_cinematicTextFrames != 0)
@@ -2244,6 +2262,9 @@ AGAIN:
 				}
 #endif
 				// render is all done!
+#if defined(GX_CAMPAIGN_MOVIE_SKIP)
+				CampaignMovieSkip::drawTransition(!TheGameLogic->isLoadingMap());
+#endif
 				{ MobileFrameProfile::Scope profile( MobileFrameProfile::Present ); WW3D::End_Render(); }
 			}
 			else
