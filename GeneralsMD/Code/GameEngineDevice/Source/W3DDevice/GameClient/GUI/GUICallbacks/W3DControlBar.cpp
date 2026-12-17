@@ -663,7 +663,7 @@ void W3DCommandBarTopDraw( GameWindow *window, WinInstanceData *instData )
 
 void W3DCommandBarBackgroundDraw( GameWindow *window, WinInstanceData *instData )
 {
-	// the scheme art is one image laid out for the stock bar; draw plain panels instead
+	// GeneralsX @feature Codex 12/12/2026 Fit the faction artwork to the mobile panels.
 	if( ControlBarMobileLayout::isEnabled() )
 	{
 		ControlBarMobileLayout::drawPanels();

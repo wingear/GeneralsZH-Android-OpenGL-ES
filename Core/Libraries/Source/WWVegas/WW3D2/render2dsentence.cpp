@@ -1646,6 +1646,8 @@ FontCharsClass::Update_Current_Buffer (int char_width)
 
 #if defined(SAGE_USE_FREETYPE) && !defined(_WIN32)
 
+#include FT_TRUETYPE_TABLES_H
+
 // GeneralsX @feature android-port 06/07/2026
 // Neither iOS nor Android exposes a fontconfig-discoverable system font set the
 // engine can use, so both resolve faces from a bundled "fonts" directory below
@@ -1680,17 +1682,27 @@ FontCharsClass::Locate_Font_FontConfig (const char *font_name)
 	}
 	normalized[n] = '\0';
 
+	// GeneralsX @bugfix Codex 12/12/2026 Resolve the retail Courier alias and bundled bold faces.
+	const char *family = strcmp(normalized, "courier") == 0 ? "couriernew" : normalized;
 	static const char *extensions[] = { ".ttf", ".otf", ".ttc" };
 	char candidate[256];
-	for ( size_t i = 0; i < sizeof(extensions) / sizeof(extensions[0]); ++i ) {
-		snprintf( candidate, sizeof(candidate), "fonts/%s%s", normalized, extensions[i] );
-		if ( access( candidate, R_OK ) == 0 ) {
-			FreetypeFontPath = candidate;
-			return FreetypeFontPath;
+	for (const char *style : { IsBold ? "bold" : "", "" }) {
+		for (const char *extension : extensions) {
+			snprintf(candidate, sizeof(candidate), "fonts/%s%s%s", family, style, extension);
+			if (access(candidate, R_OK) == 0) {
+				FreetypeFontPath = candidate;
+				return FreetypeFontPath;
+			}
 		}
+		if (!IsBold)
+			break;
 	}
 
 	// Fall back to the Arial-equivalent face shipped with the app
+	if (IsBold && access("fonts/arialbold.ttf", R_OK) == 0) {
+		FreetypeFontPath = "fonts/arialbold.ttf";
+		return FreetypeFontPath;
+	}
 	if ( access( "fonts/arial.ttf", R_OK ) == 0 ) {
 		FreetypeFontPath = "fonts/arial.ttf";
 		return FreetypeFontPath;
@@ -1860,6 +1872,16 @@ FontCharsClass::Create_Freetype_Font (const char *font_name)
 
 	if ( doingGenerals ) {
 		CharOverhang = 0;
+		// GeneralsX @bugfix Codex 12/12/2026 Match the retail GDI average width while preserving height.
+		const auto *metrics = static_cast<const TT_OS2 *>(FT_Get_Sfnt_Table(FTFace, FT_SFNT_OS2));
+		if (metrics && metrics->xAvgCharWidth > 0) {
+			const FT_Long average = FT_MulFix(metrics->xAvgCharWidth, FTFace->size->metrics.x_scale);
+			const FT_Long target = (font_height * 2 / 5) * 64;
+			if (average > 0 && target > 0) {
+				FT_Matrix width = { FT_DivFix(target, average), 0, 0, 0x10000L };
+				FT_Set_Transform(FTFace, &width, nullptr);
+			}
+		}
 	}
 
 	//

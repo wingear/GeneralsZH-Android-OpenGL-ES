@@ -25,14 +25,23 @@
 #include "GameClient/ControlBarMobileLayout.h"
 #include "GameClient/MobileSafeArea.h"
 
+#include "Common/FileSystem.h"
 #include "Common/NameKeyGenerator.h"
+#include "Common/Player.h"
+#include "Common/PlayerList.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/Display.h"
+#include "GameClient/DisplayStringManager.h"
 #include "GameClient/Gadget.h"
+#include "GameClient/GadgetStaticText.h"
+#include "GameClient/GameText.h"
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameWindowManager.h"
+#include "GameClient/HeaderTemplate.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/Image.h"
 #include "GameClient/WinInstanceData.h"
+#include "GameLogic/RankInfo.h"
 
 #include <algorithm>
 #include <cmath>
@@ -58,12 +67,54 @@ struct Box
 	Real x, y, w, h;
 };
 
+struct HudSkin
+{
+	const char *side;
+	const char *texture;
+	ICoord2D radarTopRight;
+	Int radarTop;
+	Int panelTop;
+};
+
+// GeneralsX @feature Codex 12/12/2026 Sample each retail faction's own HUD artwork.
+const HudSkin HUD_SKINS[] = {
+	{ "USA",     "SACommandBar.tga", { 173, 91 }, 89, 125 },
+	{ "China",   "SNCommandBar.tga", { 236, 135 }, 90, 119 },
+	{ "GLA",     "SUCommandBar.tga", { 214, 112 }, 89, 123 },
+};
+const HudSkin *s_skin = nullptr;
+
+// GeneralsX @feature Codex 12/12/2026 Place the live USA HUD in the artwork's pixel coordinates.
+#define USA_LEFT_HUD_TEXTURE "SAMobileLeftHUD2.tga"
+const Box USA_LEFT_HUD_ART = { 0, 59, 242, 197 };
+const Box USA_ATTACK_LAMP_ART = { 152, 70, 28, 14 };
+Bool s_useUsaLeftHud = FALSE;
+GameWinDrawFunc s_stockAttackLampDraw = nullptr;
+GameWinDrawFunc s_stockMoneyDraw = nullptr;
+
+struct HudSliceImage : Image {};
+
+const HudSkin *localHudSkin()
+{
+	Player *player = ThePlayerList ? ThePlayerList->getLocalPlayer() : nullptr;
+	if (!player || player->isPlayerObserver())
+		return nullptr;
+	const AsciiString side = player->getBaseSide().isEmpty() ? player->getSide() : player->getBaseSide();
+	if (side.compareNoCase("America") == 0)
+		return &HUD_SKINS[0];
+	for (const HudSkin &skin : HUD_SKINS)
+		if (side.compareNoCase(skin.side) == 0)
+			return &skin;
+	return nullptr;
+}
+
 typedef std::map<GameWindow *, Box> BoxMap;
 
 GameWindow *s_master = nullptr;
 BoxMap s_wndBox;              ///< every window of the bar, absolute rect in WND (800x600) space
 std::vector<GameWindow *> s_panelWindows;
 GameWindow *s_commandBlocker = nullptr;
+GameWindow *s_radarBlocker = nullptr;
 std::vector<GameWindow *> s_commandButtons;
 Bool s_commandPanelVisible = FALSE;
 BoxMap s_commandRoots;        ///< final absolute rectangles of command subtree roots
@@ -96,6 +147,58 @@ BoxMap s_expBox;                        ///< its stock geometry in WND space
 Bool isWindow( GameWindow *win, const char *name )
 {
 	return win->winGetWindowId() == (Int)TheNameKeyGenerator->nameToKey( name );
+}
+
+// GeneralsX @bugfix Codex 12/12/2026 Fit promotions text within the scaled artwork.
+void fitPromotionText(const BoxMap &target, Real scale)
+{
+	if (!TheHeaderTemplateManager || !TheFontLibrary || !TheDisplayStringManager)
+		return;
+
+	DisplayString *measure = TheDisplayStringManager->newDisplayString();
+	for (const auto &entry : target)
+	{
+		GameWindow *win = entry.first;
+		WinInstanceData *data = win->winGetInstanceData();
+		HeaderTemplate *header = TheHeaderTemplateManager->findHeaderTemplate(data->m_headerTemplateName);
+		if (!header)
+			continue;
+
+		std::vector<UnicodeString> labels;
+		labels.push_back(BitIsSet(win->winGetStyle(), GWS_STATIC_TEXT) ? GadgetStaticTextGetText(win) : data->getText());
+		if (isWindow(win, "GeneralsExpPoints.wnd:StaticTextTitle") && TheRankInfoStore && TheGameText)
+		{
+			for (Int rank = 1; rank <= TheRankInfoStore->getRankLevelCount(); ++rank)
+			{
+				AsciiString key;
+				key.format("SCIENCE:Rank%d", rank);
+				Bool exists = FALSE;
+				const UnicodeString title = TheGameText->fetch(key, &exists);
+				if (exists)
+					labels.push_back(title);
+			}
+		}
+
+		const Int width = std::max(1, Int(entry.second.w) - 12);
+		const Int height = std::max(1, Int(entry.second.h) - 2);
+		for (Int point = std::max(1, Int(header->m_point * scale)); point >= 1; --point)
+		{
+			GameFont *font = TheFontLibrary->getFont(header->m_fontName, point, header->m_bold);
+			if (!font || font->height > height)
+				continue;
+			measure->setFont(font);
+			const Bool fits = std::all_of(labels.begin(), labels.end(), [&](const UnicodeString &label) {
+				measure->setText(label);
+				return measure->getWidth() <= width;
+			});
+			if (fits)
+			{
+				win->winSetFont(font);
+				break;
+			}
+		}
+	}
+	TheDisplayStringManager->freeDisplayString(measure);
 }
 
 GameWindow *findWindow( const char *name )
@@ -203,6 +306,59 @@ void stackChildren( GameWindow *panel, const Box &area, Real scale, Real gap, Bo
 Int toInt( Real v )
 {
 	return (Int)std::floor( v + 0.5f );
+}
+
+void drawHudSlice(Image &image, Int sx, Int sy, Int ex, Int ey, Int x, Int y, Int right, Int bottom,
+	Color tint = 0xFFFFFFFF)
+{
+	if (right <= x || bottom <= y)
+		return;
+	Region2D uv = { { (sx + 0.5f) / 1024.0f, (sy + 0.5f) / 256.0f },
+		{ (ex - 0.5f) / 1024.0f, (ey - 0.5f) / 256.0f } };
+	image.setUV(&uv);
+	TheDisplay->drawImage(&image, x, y, right, bottom, tint);
+}
+
+void drawUsaAttackLamp(GameWindow *window, WinInstanceData *data)
+{
+	if (!s_useUsaLeftHud)
+	{
+		if (s_stockAttackLampDraw)
+			s_stockAttackLampDraw(window, data);
+		return;
+	}
+
+	// The alert animation alternates the enabled state of this window.
+	// In the lit phase the original artwork is already visible underneath.
+	if (!BitIsSet(window->winGetStatus(), WIN_STATUS_ENABLED))
+		return;
+
+	Int x, y, w, h;
+	window->winGetScreenPosition(&x, &y);
+	window->winGetSize(&w, &h);
+	HudSliceImage image;
+	image.setFilename(USA_LEFT_HUD_TEXTURE);
+	const Box &lamp = USA_ATTACK_LAMP_ART;
+	drawHudSlice(image, toInt(lamp.x), toInt(lamp.y), toInt(lamp.x + lamp.w), toInt(lamp.y + lamp.h),
+		x, y, x + w, y + h, GameMakeColor(140, 140, 140, 255));
+}
+
+void drawUsaMoney(GameWindow *window, WinInstanceData *data)
+{
+	if (!s_stockMoneyDraw)
+		return;
+
+	TextData *text = static_cast<TextData *>(window->winGetUserData());
+	if (!s_useUsaLeftHud || !text)
+	{
+		s_stockMoneyDraw(window, data);
+		return;
+	}
+
+	const Bool centered = text->centered;
+	text->centered = TRUE;
+	s_stockMoneyDraw(window, data);
+	text->centered = centered;
 }
 
 // The cancel button: a red cross on a dark panel, brighter while pressed
@@ -325,6 +481,7 @@ void apply( GameWindow *master )
 		return;
 	if( master != s_master || s_wndBox.empty() )
 		capture( master );
+	s_skin = localHudSkin();
 
 	const MobileSafeInsets safe = getMobileSafeInsets( TheDisplay->getWidth(), TheDisplay->getHeight() );
 	const Real W = (Real)TheDisplay->getWidth() - safe.left - safe.right;
@@ -518,10 +675,62 @@ void apply( GameWindow *master )
 	GameWindow *money = findWindow( "ControlBar.wnd:MoneyDisplay" );
 	GameWindow *power = findWindow( "ControlBar.wnd:PowerWindow" );
 	GameWindow *underAttack = findWindow( "ControlBar.wnd:WinUAttack" );
-	if( leftBlocker && leftHUD )
+	s_useUsaLeftHud = leftBlocker && leftHUD && s_skin == &HUD_SKINS[0] &&
+		TheFileSystem && TheFileSystem->doesFileExist(TGA_DIR_PATH USA_LEFT_HUD_TEXTURE);
+	if (s_useUsaLeftHud)
+	{
+		const Box leftPanel = { 0.0f, H - USA_LEFT_HUD_ART.h * s, USA_LEFT_HUD_ART.w * s, USA_LEFT_HUD_ART.h * s };
+		const auto placeInArtwork = [&](GameWindow *window, const Box &art) {
+			if (window)
+				target[window] = { leftPanel.x + art.x * s, leftPanel.y + (art.y - USA_LEFT_HUD_ART.y) * s,
+					art.w * s, art.h * s };
+		};
+		target[leftBlocker] = leftPanel;
+		placeInArtwork(leftHUD, { 8, 102, 166, 145 });
+		placeInArtwork(money, { 39, 64, 102, 17 });
+		placeInArtwork(underAttack, USA_ATTACK_LAMP_ART);
+		// GeneralsX @tweak Codex 12/12/2026 Set the meter between the new gauge caps
+		// and reserve the full width of the adjacent dock for the utility buttons.
+		placeInArtwork(power, { 231, 129, 5, 103 });
+		for (Int i = 0; i < numSmall; ++i)
+			placeInArtwork(smallButtons[i], { 184, 114.0f + i * 33.0f, 35, 32 });
+		s_leftPanelRight = leftPanel.x + leftPanel.w;
+
+		if (underAttack && underAttack->winGetDrawFunc() != drawUsaAttackLamp)
+		{
+			s_stockAttackLampDraw = underAttack->winGetDrawFunc();
+			underAttack->winSetDrawFunc(drawUsaAttackLamp);
+		}
+		if (money && BitIsSet(money->winGetStyle(), GWS_STATIC_TEXT) && money->winGetDrawFunc() != drawUsaMoney)
+		{
+			s_stockMoneyDraw = money->winGetDrawFunc();
+			money->winSetDrawFunc(drawUsaMoney);
+		}
+	}
+	else if( leftBlocker && leftHUD )
 	{
 		Box &leftPanel = target[ leftBlocker ];
-		const Box &hud = target[ leftHUD ];
+		Box &hud = target[ leftHUD ];
+		const Bool footer = s_skin == &HUD_SKINS[2];
+		const Real trayHeight = money ? std::max(target[money].h, underAttack ? target[underAttack].h : 0.0f) : 0.0f;
+		if (footer && money)
+		{
+			// Reserve the GLA resource tray inside the base of the radar housing.
+			const Real shift = trayHeight + 2.0f * gap;
+			for (auto &entry : target)
+			{
+				for (GameWindow *window = entry.first; window && window != master; window = window->winGetParent())
+				{
+					if (window == leftHUD)
+					{
+						entry.second.y -= shift;
+						break;
+					}
+				}
+			}
+			leftPanel.y -= shift;
+			leftPanel.h += shift;
+		}
 		const Real hudRight = hud.x + hud.w;
 		if( power )
 		{
@@ -535,14 +744,24 @@ void apply( GameWindow *master )
 		{
 			const Box &mb = s_wndBox[ money ];
 			const Real moneyW = mb.w * s, moneyH = mb.h * s;
-			Real top = leftPanel.y;
-			if( underAttack )
-				top = std::min( top, target[ underAttack ].y );
-			Box t = { leftPanel.x + ( leftPanel.w - moneyW ) * 0.5f, top - gap - moneyH, moneyW, moneyH };
-			target[ money ] = t;
-			const Real panelTopY = t.y - gap;
-			leftPanel.h += leftPanel.y - panelTopY;
-			leftPanel.y = panelTopY;
+			const Real top = footer ? leftPanel.y + leftPanel.h - trayHeight - gap : leftPanel.y - trayHeight - gap;
+			const Bool lampOnLeft = s_skin == &HUD_SKINS[1] || footer;
+			const Real lampWidth = underAttack ? target[underAttack].w : 0.0f;
+			const Real combined = moneyW + lampWidth + gap;
+			const Real trayLeft = leftPanel.x + std::max(gap, (leftPanel.w - combined) * 0.5f);
+			target[money] = { trayLeft + (lampOnLeft ? lampWidth + gap : 0.0f),
+				top + (trayHeight - moneyH) * 0.5f, moneyW, moneyH };
+			if (underAttack)
+			{
+				Box &lamp = target[underAttack];
+				lamp.x = trayLeft + (lampOnLeft ? 0.0f : moneyW + gap);
+				lamp.y = top + (trayHeight - lamp.h) * 0.5f;
+			}
+			if (!footer)
+			{
+				leftPanel.h += leftPanel.y - top + gap;
+				leftPanel.y = top - gap;
+			}
 		}
 		// GeneralsX @feature Codex 02/11/2026 Larger utility buttons in a
 		// separate vertical column outside the radar panel. Keep its background
@@ -564,6 +783,7 @@ void apply( GameWindow *master )
 	s_panels.clear();
 	s_panelWindows.clear();
 	s_commandBlocker = centreBlocker;
+	s_radarBlocker = leftBlocker;
 	s_commandButtons = commands;
 	GameWindow *blockers[] = { leftBlocker, centreBlocker, rightBlocker };
 	for( size_t i = 0; i < sizeof( blockers ) / sizeof( blockers[ 0 ] ); ++i )
@@ -603,8 +823,8 @@ void apply( GameWindow *master )
 		}
 	}
 
-	// --- the general's promotions window (its own layout): same shape, uniform
-	//     scale, centred at the top like the stock one
+	// GeneralsX @tweak Codex 12/12/2026 Fill the safe height with the promotions
+	// window, keeping its aspect ratio where the available width allows.
 	if( GameWindow *exp = TheWindowManager->winGetWindowFromId( nullptr, TheNameKeyGenerator->nameToKey( "GeneralsExpPoints.wnd:GenExpParent" ) ) )
 	{
 		if( exp != s_expWindow )
@@ -613,22 +833,27 @@ void apply( GameWindow *master )
 			// image, the children are still at their WND places
 			s_expWindow = exp;
 			s_expBox.clear();
-			s_expBox[ exp ] = wndBoxFromScreen( exp, W / WND_W, H / WND_H );
-			captureTree( exp->winGetChild(), W / WND_W, H / WND_H, s_expBox );
+			const Real sx = TheDisplay->getWidth() / WND_W;
+			const Real sy = TheDisplay->getHeight() / WND_H;
+			s_expBox[ exp ] = wndBoxFromScreen( exp, sx, sy );
+			captureTree( exp->winGetChild(), sx, sy, s_expBox );
 		}
 		const Box &eb = s_expBox[ exp ];
-		const Real ew = eb.w * s, eh = eb.h * s;
-		const Real ex = ( W - ew ) * 0.5f, ey = eb.y * s;
+		const Real sy = H / eb.h;
+		const Real sx = std::min(sy, W / eb.w);
+		const Real ew = eb.w * sx;
+		const Real ex = safe.left + (W - ew) * 0.5f, ey = safe.top;
 		BoxMap expTarget;
 		for( BoxMap::iterator it = s_expBox.begin(); it != s_expBox.end(); ++it )
 		{
 			const Box &b = it->second;
-			Box t = { ex + ( b.x - eb.x ) * s, ey + ( b.y - eb.y ) * s, b.w * s, b.h * s };
+			Box t = { ex + ( b.x - eb.x ) * sx, ey + ( b.y - eb.y ) * sy, b.w * sx, b.h * sy };
 			expTarget[ it->first ] = t;
 		}
 		exp->winSetPosition( toInt( ex ), toInt( ey ) );
-		exp->winSetSize( toInt( ew ), toInt( eh ) );
+		exp->winSetSize( toInt( ew ), toInt( H ) );
 		placeChildren( exp, expTarget[ exp ], expTarget );
+		fitPromotionText(expTarget, sx);
 	}
 
 	// --- apply: the master window covers the whole screen so every block is inside
@@ -968,6 +1193,21 @@ void setBoxSelectHeld( Bool held ) { s_boxHeld = held; }
 void setBoxSelectActive( Bool active ) { s_boxActive = active; }
 Bool isBoxSelectArmed() { return s_boxLatched || s_boxHeld; }
 
+static void drawHudFrame(Image &image, Int sourceX, Int sourceY, Int sourceRight, Int x, Int y, Int w, Int h)
+{
+	const Int edge = std::min(std::max(3, Int(TheDisplay->getHeight()) / 100), std::min(w, h) / 3);
+	if (edge < 1)
+		return;
+	const Int sx[] = { sourceX, sourceX + 16, sourceRight - 16, sourceRight };
+	const Int sy[] = { sourceY, sourceY + 18, 240, 256 };
+	const Int dx[] = { x, x + edge, x + w - edge, x + w };
+	const Int dy[] = { y, y + edge, y + h - edge, y + h };
+	for (Int row = 0; row < 3; ++row)
+		for (Int col = 0; col < 3; ++col)
+			drawHudSlice(image, sx[col], sy[row], sx[col + 1], sy[row + 1],
+				dx[col], dy[row], dx[col + 1], dy[row + 1]);
+}
+
 void drawPanels()
 {
 	update();
@@ -979,6 +1219,9 @@ void drawPanels()
 
 	const Color fill = GameMakeColor( 12, 16, 20, 170 );
 	const Color border = GameMakeColor( 110, 130, 150, 200 );
+	HudSliceImage slices;
+	if (s_skin)
+		slices.setFilename(s_skin->texture);
 	for( size_t i = 0; i < s_panels.size(); ++i )
 	{
 		if( s_panelWindows[i] == s_commandBlocker && !s_commandPanelVisible )
@@ -988,8 +1231,52 @@ void drawPanels()
 		const Int x = commandPanel ? toInt( p.x + s_commandSlideX ) : ox + toInt( p.x );
 		const Int y = commandPanel ? toInt( p.y ) : oy + toInt( p.y );
 		const Int w = toInt( p.w ), h = toInt( p.h );
-		TheDisplay->drawFillRect( x, y, w, h, fill );
-		TheDisplay->drawOpenRect( x, y, w, h, 1.0f, border );
+		if (!s_skin)
+		{
+			TheDisplay->drawFillRect(x, y, w, h, fill);
+			TheDisplay->drawOpenRect(x, y, w, h, 1.0f, border);
+			continue;
+		}
+
+		const Bool radar = s_panelWindows[i] == s_radarBlocker;
+		if (radar && s_useUsaLeftHud)
+		{
+			HudSliceImage artwork;
+			artwork.setFilename(USA_LEFT_HUD_TEXTURE);
+			drawHudSlice(artwork, 0, toInt(USA_LEFT_HUD_ART.y), toInt(USA_LEFT_HUD_ART.w), 256,
+				x, y, x + w, y + h);
+			continue;
+		}
+		drawHudFrame(slices, radar ? 0 : 618, radar ? s_skin->radarTop : s_skin->panelTop,
+			radar ? 180 : 799, x, y, w, h);
+		if (radar)
+		{
+			const Int capHeight = std::max(4, toInt(s_gap * (s_skin == &HUD_SKINS[0] ? 1.5f : 2.5f)));
+			const Int capTop = s_skin == &HUD_SKINS[0] ? 68 : (s_skin == &HUD_SKINS[1] ? 92 : 58);
+			drawHudSlice(slices, 0, capTop, s_skin->radarTopRight.x, s_skin->radarTopRight.y,
+				x, y - capHeight, x + w, y + toInt(s_gap));
+		}
+	}
+
+	if (!s_skin)
+		return;
+	const char *dockedControls[] = {
+		"ControlBar.wnd:ButtonOptions", "ControlBar.wnd:ButtonIdleWorker",
+		"ControlBar.wnd:ButtonPlaceBeacon", "ControlBar.wnd:PopupCommunicator",
+		"ControlBar.wnd:MoneyDisplay", "ControlBar.wnd:WinUAttack",
+		"ControlBar.wnd:ButtonMedium", "ControlBar.wnd:ButtonLarge",
+	};
+	const Int rim = std::max(1, toInt(s_gap) / 2);
+	// The USA artwork already frames the first six controls.
+	for (size_t i = s_useUsaLeftHud ? 6 : 0; i < sizeof(dockedControls) / sizeof(dockedControls[0]); ++i)
+	{
+		GameWindow *win = findWindow(dockedControls[i]);
+		if (!win || BitIsSet(win->winGetStatus(), WIN_STATUS_HIDDEN))
+			continue;
+		Int x, y, w, h;
+		win->winGetScreenPosition(&x, &y);
+		win->winGetSize(&w, &h);
+		drawHudFrame(slices, 618, s_skin->panelTop, 799, x - rim, y - rim, w + 2 * rim, h + 2 * rim);
 	}
 }
 

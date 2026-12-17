@@ -44,9 +44,9 @@ fi
 # Only project UI overlays are bundled; retail archives are never included.
 mkdir -p "$WORK/assets/GameData"
 : > "$WORK/assets/GameData/manifest.txt"
-for overlay in Window/Menus/SoloAchievements.wnd Data/INI/WindowTransitions/SoloAchievements.ini; do
+for overlay in Window/Menus/SoloAchievements.wnd Data/INI/WindowTransitions/SoloAchievements.ini Art/Textures/SAMobileLeftHUD2.tga; do
 	source_overlay="$GENERALS_SRC/GeneralsZH/$overlay"
-	[ -f "$source_overlay" ] || { echo "missing menu overlay: $source_overlay"; exit 1; }
+	[ -f "$source_overlay" ] || { echo "missing UI overlay: $source_overlay"; exit 1; }
 	mkdir -p "$WORK/assets/GameData/$(dirname "$overlay")"
 	cp "$source_overlay" "$WORK/assets/GameData/$overlay"
 	printf '%s\t%s\n' "$(wc -c < "$source_overlay")" "$overlay" >> "$WORK/assets/GameData/manifest.txt"
