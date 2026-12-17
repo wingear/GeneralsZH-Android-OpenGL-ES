@@ -88,30 +88,10 @@ void LANAPI::handleRequestLocations( LANMessage *msg, UnsignedInt senderIP )
 		sendMessage(&reply);
 		m_lastResendTime = timeGetTime();
 	}
-	else
+	// GeneralsX @bugfix Codex 11/12/2026 Reply to discovery with the full game listing.
+	else if (AmIHost() && !m_currentGame->getIsDirectConnect())
 	{
-		// In game - are we a game host?
-		if (m_currentGame)
-		{
-			if (m_currentGame->getIP(0) == m_localIP)
-			{
-				LANMessage reply;
-				fillInLANMessage( &reply );
-				reply.messageType = LANMessage::MSG_GAME_ANNOUNCE;
-				AsciiString gameOpts = GenerateGameOptionsString();
-				strlcpy(reply.GameInfo.options, gameOpts.str(), ARRAY_SIZE(reply.GameInfo.options));
-				// GeneralsX @bugfix BenderAI 13/02/2026 Use CopyWcharToWindowsWideChar (fighter19 pattern)
-				CopyWcharToWindowsWideChar(reply.GameInfo.gameName, m_currentGame->getName().str(), ARRAY_SIZE(reply.GameInfo.gameName) - 1);
-				reply.GameInfo.inProgress = m_currentGame->isGameInProgress();
-				reply.GameInfo.isDirectConnect = m_currentGame->getIsDirectConnect();
-
-				sendMessage(&reply);
-			}
-			else
-			{
-				// We're a joiner
-			}
-		}
+		handleRequestGameInfo(msg, senderIP);
 	}
 	// Add the player to the lobby player list
 	LANPlayer *player = LookupPlayer(senderIP);
@@ -295,9 +275,6 @@ static Bool ContainsAnyReadableChars(const WideChar* playerName)
 
 void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP )
 {
-	UnsignedInt responseIP = senderIP;	// need this cause the player may or may not be
-																			// in the player list at the sendMessage.
-
 	if (msg->GameToJoin.gameIP != m_localIP)
 	{
 		return; // Not us.  Ignore it.
@@ -444,8 +421,6 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP )
 
 					// GeneralsX @bugfix BenderAI 13/02/2026 Wrap WideCharWindows with GetWindowsWideCharAsWchar (fighter19 pattern)
 					OnPlayerJoin(player, UnicodeString(GetWindowsWideCharAsWchar(msg->name)));
-					responseIP = 0;
-
 					break;
 				}
 			}
@@ -469,7 +444,8 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP )
 		reply.GameNotJoined.gameIP = m_localIP;
 		reply.GameNotJoined.playerIP = senderIP;
 	}
-	sendMessage(&reply, responseIP);
+	// GeneralsX @bugfix Codex 11/12/2026 Deliver the join result to the requesting peer.
+	sendMessage(&reply, senderIP);
 	RequestGameOptions(GenerateGameOptionsString(), true);
 }
 

@@ -126,7 +126,8 @@ EnumeratedIP * IPEnumeration::getAddresses()
 				(UnsignedByte)((hostAddr >> 24) & 0xFF),
 				(UnsignedByte)((hostAddr >> 16) & 0xFF),
 				(UnsignedByte)((hostAddr >> 8) & 0xFF),
-				(UnsignedByte)(hostAddr & 0xFF));
+				(UnsignedByte)(hostAddr & 0xFF),
+				(ifa->ifa_flags & IFF_BROADCAST) != 0 && (ifa->ifa_flags & IFF_POINTOPOINT) == 0);
 		}
 		freeifaddrs(ifaddr);
 
@@ -180,13 +181,39 @@ EnumeratedIP * IPEnumeration::getAddresses()
 	return m_IPlist;
 }
 
-void IPEnumeration::addNewIP( UnsignedByte a, UnsignedByte b, UnsignedByte c, UnsignedByte d )
+// GeneralsX @bugfix Codex 11/12/2026 Prefer a LAN interface to cellular and VPN addresses on Android.
+UnsignedInt IPEnumeration::getLANAddress( UnsignedInt preferredIP )
+{
+	EnumeratedIP *addresses = getAddresses();
+#ifdef __ANDROID__
+	UnsignedInt broadcastIP = 0;
+	if (!rts::ClientInstance::isMultiInstance())
+	{
+		for (EnumeratedIP *address = addresses; address; address = address->getNext())
+		{
+			if (!address->supportsBroadcast())
+				continue;
+			if (address->getIP() == preferredIP)
+				return preferredIP;
+			if (!broadcastIP)
+				broadcastIP = address->getIP();
+		}
+		if (broadcastIP)
+			return broadcastIP;
+	}
+#endif
+	return preferredIP ? preferredIP : (addresses ? addresses->getIP() : 0);
+}
+
+void IPEnumeration::addNewIP( UnsignedByte a, UnsignedByte b, UnsignedByte c, UnsignedByte d, Bool supportsBroadcast )
 {
 	UnsignedInt ip = AssembleIp(a, b, c, d);
 	for (EnumeratedIP *current = m_IPlist; current != nullptr; current = current->getNext())
 	{
 		if (current->getIP() == ip)
 		{
+			if (supportsBroadcast)
+				current->setSupportsBroadcast(true);
 			return;
 		}
 	}
@@ -198,6 +225,7 @@ void IPEnumeration::addNewIP( UnsignedByte a, UnsignedByte b, UnsignedByte c, Un
 
 	newIP->setIPstring(str);
 	newIP->setIP(ip);
+	newIP->setSupportsBroadcast(supportsBroadcast);
 
 	DEBUG_LOG(("IP: 0x%8.8X (%s)", ip, str.str()));
 

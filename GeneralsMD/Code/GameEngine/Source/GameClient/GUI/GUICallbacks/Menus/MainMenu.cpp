@@ -91,7 +91,6 @@ enum
 {
 	DROPDOWN_NONE = 0,
 	DROPDOWN_SINGLE,
-	DROPDOWN_MULTIPLAYER,
 	DROPDOWN_MAIN,
 	DROPDOWN_LOADREPLAY,
 	DROPDOWN_DIFFICULTY,
@@ -114,8 +113,6 @@ void DoCompressTest();
 // window ids -------------------------------------------------------------------------------------
 static NameKeyType mainMenuID = NAMEKEY_INVALID;
 static NameKeyType skirmishID = NAMEKEY_INVALID;
-static NameKeyType onlineID = NAMEKEY_INVALID;
-static NameKeyType networkID = NAMEKEY_INVALID;
 static NameKeyType optionsID = NAMEKEY_INVALID;
 static NameKeyType exitID = NAMEKEY_INVALID;
 static NameKeyType motdID = NAMEKEY_INVALID;
@@ -134,7 +131,6 @@ static NameKeyType buttonChinaRecentSaveID = NAMEKEY_INVALID;
 static NameKeyType buttonChinaLoadGameID = NAMEKEY_INVALID;
 static NameKeyType buttonSinglePlayerID = NAMEKEY_INVALID;
 static NameKeyType buttonMultiPlayerID = NAMEKEY_INVALID;
-static NameKeyType buttonMultiBackID = NAMEKEY_INVALID;
 static NameKeyType buttonSingleBackID = NAMEKEY_INVALID;
 static NameKeyType buttonLoadReplayBackID = NAMEKEY_INVALID;
 static NameKeyType buttonReplayID = NAMEKEY_INVALID;
@@ -150,10 +146,7 @@ static NameKeyType buttonDiffBackID = NAMEKEY_INVALID;
 // window pointers --------------------------------------------------------------------------------
 static GameWindow *parentMainMenu = nullptr;
 static GameWindow *buttonSinglePlayer = nullptr;
-static GameWindow *buttonMultiPlayer = nullptr;
 static GameWindow *buttonSkirmish = nullptr;
-static GameWindow *buttonOnline = nullptr;
-static GameWindow *buttonNetwork = nullptr;
 static GameWindow *buttonOptions = nullptr;
 static GameWindow *buttonExit = nullptr;
 static GameWindow *buttonMOTD = nullptr;
@@ -508,8 +501,6 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	mainMenuID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:MainMenuParent" );
 //	campaignID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonCampaign" );
 	skirmishID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonSkirmish" );
-	onlineID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonOnline" );
-	networkID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonNetwork" );
 	optionsID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonOptions" );
 	exitID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonExit" );
 	motdID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonMOTD" );
@@ -528,7 +519,6 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	buttonChinaLoadGameID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonChinaLoadGame" );
 	buttonSinglePlayerID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonSinglePlayer" );
 	buttonMultiPlayerID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonMultiplayer" );
-	buttonMultiBackID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonMultiBack" );
 	buttonSingleBackID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonSingleBack" );
 	buttonLoadReplayBackID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonLoadReplayBack" );
 	buttonReplayID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonReplay" );
@@ -545,10 +535,7 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	parentMainMenu = TheWindowManager->winGetWindowFromId( nullptr, mainMenuID );
 	//buttonCampaign = TheWindowManager->winGetWindowFromId( parentMainMenu, campaignID );
 	buttonSinglePlayer = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonSinglePlayerID );
-	buttonMultiPlayer = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonMultiPlayerID );
 	buttonSkirmish = TheWindowManager->winGetWindowFromId( parentMainMenu, skirmishID );
-	buttonOnline = TheWindowManager->winGetWindowFromId( parentMainMenu, onlineID );
-	buttonNetwork = TheWindowManager->winGetWindowFromId( parentMainMenu, networkID );
 	buttonOptions = TheWindowManager->winGetWindowFromId( parentMainMenu, optionsID );
 	buttonExit = TheWindowManager->winGetWindowFromId( parentMainMenu, exitID );
 	buttonMOTD = TheWindowManager->winGetWindowFromId( parentMainMenu, motdID );
@@ -577,12 +564,18 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	buttonChinaLoadGame = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonChinaLoadGameID );
 
 	dropDownWindows[DROPDOWN_SINGLE] = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( "MainMenu.wnd:MapBorder" ));
-	dropDownWindows[DROPDOWN_MULTIPLAYER] = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( "MainMenu.wnd:MapBorder1" ) );
 	dropDownWindows[DROPDOWN_MAIN] = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( "MainMenu.wnd:MapBorder2" ) );
 	dropDownWindows[DROPDOWN_LOADREPLAY] = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( "MainMenu.wnd:MapBorder3" ) );
 	dropDownWindows[DROPDOWN_DIFFICULTY] = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( "MainMenu.wnd:MapBorder4" ) );
 	for(i = 1; i < DROPDOWN_COUNT; ++i)
 		dropDownWindows[i]->winHide(TRUE);
+
+	// GeneralsX @feature Codex 11/12/2026 Hide the legacy GameSpy submenu from retail layouts.
+	if (GameWindow *legacyMultiplayer = TheWindowManager->winGetWindowFromId(
+		parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:MapBorder1")))
+	{
+		legacyMultiplayer->winHide(TRUE);
+	}
 
 	initialHide();
 
@@ -619,7 +612,6 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	//TheShell->registerWithAnimateManager(buttonCampaign, WIN_ANIMATION_SLIDE_LEFT, TRUE, 800);
 	//TheShell->registerWithAnimateManager(buttonSkirmish, WIN_ANIMATION_SLIDE_LEFT, TRUE, 600);
 //	TheShell->registerWithAnimateManager(buttonSinglePlayer, WIN_ANIMATION_SLIDE_LEFT, TRUE, 400);
-//	TheShell->registerWithAnimateManager(buttonMultiPlayer, WIN_ANIMATION_SLIDE_LEFT, TRUE, 200);
 //	TheShell->registerWithAnimateManager(buttonOptions, WIN_ANIMATION_SLIDE_LEFT, TRUE, 1);
 //	TheShell->registerWithAnimateManager(buttonExit, WIN_ANIMATION_SLIDE_RIGHT, TRUE, 1);
 //
@@ -1108,9 +1100,9 @@ static void setScreenRect( GameWindow *win, Int x, Int y, Int w, Int h )
   * text on the right. The stock icons stood in a row under the menu and grew on
   * hover; their images move into the buttons, and the stock icon windows (normal
   * and small, the ones the enter/hover transitions animate) are left without an
-  * image. The medium ones keep theirs and move onto the icon in the button: the
-  * selected faction grows from there into the big emblem of the difficulty screen
-  * and shrinks back into the button. All icon windows are disabled: hit testing
+  * image. The medium ones move onto the icon in the button: the selected emblem
+  * uses its large image as it grows into the difficulty screen and shrinks back.
+  * All icon windows are disabled: hit testing
   * takes the first enabled window under the finger (NO_INPUT does not count), so
   * they would swallow taps on the buttons below them. */
 //-------------------------------------------------------------------------------------------------
@@ -1194,8 +1186,9 @@ static void layoutSoloPlayIcons()
 			Int x, y, w, h;
 			soloPlayIconRect( button, medium->winGetEnabledImage( 0 ), &x, &y, &w, &h );
 			setScreenRect( medium, x, y, w, h );
-			// a disabled window draws its disabled image: keep the emblem visible
-			medium->winSetDisabledImage( 0, medium->winGetEnabledImage( 0 ) );
+			// GeneralsX @bugfix Codex 11/12/2026 The scale-up transition reads the large image from the disabled slot.
+			if( !medium->winGetDisabledImage( 0 ) )
+				medium->winSetDisabledImage( 0, medium->winGetEnabledImage( 0 ) );
 			medium->winEnable( FALSE );
 		}
 
@@ -1224,7 +1217,6 @@ static void layoutMainMenuForTouch()
 	{
 		{ "MapBorder2", "EarthMap2", { "ButtonSinglePlayer", "ButtonMultiplayer", "ButtonLoadReplay", "ButtonOptions", "ButtonCredits", "ButtonExit" } },
 		{ "MapBorder",  "EarthMap",  { "ButtonUSA", "ButtonGLA", "ButtonChina", "ButtonChallenge", "ButtonSkirmish", "ButtonSingleBack" } },
-		{ "MapBorder1", "EarthMap1", { "ButtonOnline", "ButtonNetwork", "ButtonMultiBack", nullptr } },
 		{ "MapBorder3", "EarthMap3", { "ButtonLoadGame", "ButtonReplay", "ButtonLoadReplayBack", nullptr } },
 		// the "select difficulty" title takes the first row, as in the stock layout
 		{ "MapBorder4", "EarthMap4", { "StaticTextSelectDifficulty", "ButtonEasy", "ButtonMedium", "ButtonHard", "ButtonDiffBack", nullptr } },
@@ -1445,11 +1437,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				 controlID == buttonUSAID || controlID == buttonGLAID || controlID == buttonChinaID)
 				break;
 #endif
-			if(controlID == onlineID)
-			{
-				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_ONLINE_HIGHLIGHTED]);
-			}
-			else if(controlID == networkID)
+			if(controlID == buttonMultiPlayerID)
 			{
 				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_NETWORK_HIGHLIGHTED]);
 			}
@@ -1564,11 +1552,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 			GameWindow *control = (GameWindow *)mData1;
 			Int controlID = control->winGetWindowId();
 
-			if(controlID == onlineID)
-			{
-				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_ONLINE_UNHIGHLIGHTED]);
-			}
-			else if(controlID == networkID)
+			if(controlID == buttonMultiPlayerID)
 			{
 				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_NETWORK_UNHIGHLIGHTED]);
 			}
@@ -1723,17 +1707,6 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				TheTransitionHandler->setGroup("MainMenuDefaultMenu");
 				dontAllowTransitions = TRUE;
 			}
-			else if( controlID == buttonMultiBackID )
-			{
-				if(dontAllowTransitions)
-					break;
-				dontAllowTransitions = TRUE;
-				buttonPushed = FALSE;
-				dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
-				TheTransitionHandler->remove("MainMenuMultiPlayerMenu");
-				TheTransitionHandler->reverse("MainMenuMultiPlayerMenuReverse");
-				TheTransitionHandler->setGroup("MainMenuDefaultMenu");
-			}
 			else if( controlID == buttonLoadReplayBackID )
 			{
 				if(dontAllowTransitions)
@@ -1756,17 +1729,17 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
 				TheTransitionHandler->reverse("MainMenuDefaultMenu");
 			}
-			else if( controlID == buttonMultiPlayerID)
+			// GeneralsX @feature Codex 11/12/2026 Open the LAN browser directly from Multiplayer.
+			else if( controlID == buttonMultiPlayerID )
 			{
 				if(dontAllowTransitions)
 					break;
 				dontAllowTransitions = TRUE;
-				//buttonPushed = TRUE;
-				buttonPushed = FALSE;
-				dropDownWindows[DROPDOWN_MULTIPLAYER]->winHide(FALSE);
-				TheTransitionHandler->remove("MainMenuDefaultMenu");
-				TheTransitionHandler->reverse("MainMenuDefaultMenuBack");
-				TheTransitionHandler->setGroup("MainMenuMultiPlayerMenu");
+				buttonPushed = TRUE;
+				TheShell->push( "Menus/LanLobbyMenu.wnd" );
+				dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
+				TheTransitionHandler->reverse("MainMenuDefaultMenu");
+				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_NETWORK_SELECTED]);
 			}
 			else if( controlID == buttonLoadReplayID)
 			{
@@ -1830,32 +1803,6 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 #endif
 				TheShell->push( "Menus/SkirmishGameOptionsMenu.wnd" );
 				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_SKIRMISH_SELECTED]);
-			}
-			else if( controlID == onlineID )
-			{
-				if(dontAllowTransitions)
-					break;
-				dontAllowTransitions = TRUE;
-				buttonPushed = TRUE;
-				dropDownWindows[DROPDOWN_MULTIPLAYER]->winHide(FALSE);
-				TheTransitionHandler->reverse("MainMenuMultiPlayerMenuTransitionToNext");
-
-				StartPatchCheck();
-//				localAnimateWindowManager->reverseAnimateWindow();
-				dropDown = DROPDOWN_NONE;
-
-			}
-			else if( controlID == networkID )
-			{
-				if(dontAllowTransitions)
-					break;
-				dontAllowTransitions = TRUE;
-				buttonPushed = TRUE;
-				dropDownWindows[DROPDOWN_MULTIPLAYER]->winHide(FALSE);
-				TheTransitionHandler->reverse("MainMenuMultiPlayerMenuTransitionToNext");
-				TheShell->push( "Menus/LanLobbyMenu.wnd" );
-
-				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_NETWORK_SELECTED]);
 			}
 			else if( controlID == optionsID )
 			{

@@ -41,6 +41,17 @@
 
 static const UnsignedShort lobbyPort = 8086; ///< This is the UDP port used by all LANAPI communication
 
+// GeneralsX @bugfix Codex 11/12/2026 POSIX sockets bound to a unicast address miss LAN broadcasts.
+static UnsignedInt lobbyBindAddress(UnsignedInt localIP)
+{
+#ifndef _WIN32
+	// Local multi-instance games use separate loopback addresses on the same port.
+	if ((localIP >> 24) != 127)
+		return INADDR_ANY;
+#endif
+	return localIP;
+}
+
 AsciiString GetMessageTypeString(UnsignedInt type);
 
 const UnsignedInt LANAPI::s_resendDelta = 10 * 1000;	///< This is how often we announce ourselves to the world
@@ -100,7 +111,7 @@ void LANAPI::init()
 	m_gameStartTime = 0;
 	m_gameStartSeconds = 0;
 	m_transport->reset();
-	m_transport->init(m_localIP, lobbyPort);
+	m_transport->init(lobbyBindAddress(m_localIP), lobbyPort);
 	m_transport->allowBroadcasts(true);
 
 	m_pendingAction = ACT_NONE;
@@ -1275,7 +1286,7 @@ Bool LANAPI::SetLocalIP( UnsignedInt localIP )
 	m_localIP = localIP;
 
 	m_transport->reset();
-	retval = m_transport->init(m_localIP, lobbyPort);
+	retval = m_transport->init(lobbyBindAddress(m_localIP), lobbyPort);
 	m_transport->allowBroadcasts(true);
 
 	return retval;

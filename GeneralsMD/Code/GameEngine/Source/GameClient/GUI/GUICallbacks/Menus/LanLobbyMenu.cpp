@@ -417,40 +417,18 @@ void LanLobbyMenuInit( WindowLayout *layout, void *userData )
 	}
 
 	// Choose an IP address, then initialize the LAN singleton
-	UnsignedInt IP = TheGlobalData->m_defaultIP;
 	IPEnumeration IPs;
-	const WideChar* IPSource;
-	if (!IP)
-	{
-		EnumeratedIP *IPlist = IPs.getAddresses();
-		/*
-		while (IPlist && IPlist->getNext())
-		{
-			IPlist = IPlist->getNext();
-		}
-		*/
-		DEBUG_ASSERTCRASH(IPlist, ("No IP addresses found!"));
-		if (!IPlist)
-		{
-			/// @todo: display error and exit lan lobby if no IPs are found
-		}
-
-		IPSource = L"Local IP chosen";
-		IP = IPlist->getIP();
-	}
-	else
-	{
-		IPSource = L"Default local IP";
-	}
+	// GeneralsX @bugfix Codex 11/12/2026 Use the address that participates in LAN discovery.
+	const UnsignedInt IP = IPs.getLANAddress(TheGlobalData->m_defaultIP);
 #if defined(RTS_DEBUG)
 	UnicodeString str;
-	str.format(L"%s: %d.%d.%d.%d", IPSource, PRINTF_IP_AS_4_INTS(IP));
+	str.format(L"Local IP: %d.%d.%d.%d", PRINTF_IP_AS_4_INTS(IP));
 	GadgetListBoxAddEntryText(listboxChatWindow, str, chatSystemColor, -1, 0);
 #endif
 
 	// TheLAN->init() sets us to be in a LAN menu screen automatically.
 	TheLAN->init();
-	if (TheLAN->SetLocalIP(IP) == FALSE) {
+	if (!IP || TheLAN->SetLocalIP(IP) == FALSE) {
 		LANSocketErrorDetected = TRUE;
 	}
 

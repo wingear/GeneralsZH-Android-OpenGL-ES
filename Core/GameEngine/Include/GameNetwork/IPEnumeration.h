@@ -37,13 +37,15 @@ class EnumeratedIP : public MemoryPoolObject
 {
 	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE(EnumeratedIP, "EnumeratedIP")
 public:
-	EnumeratedIP() { m_IPstring = ""; m_next = nullptr; m_IP = 0; }
+	EnumeratedIP() { m_IPstring = ""; m_next = nullptr; m_IP = 0; m_supportsBroadcast = false; }
 
 	// Access functions
 	AsciiString getIPstring() { return m_IPstring; }
 	void setIPstring( AsciiString name ) { m_IPstring = name; }
 	UnsignedInt getIP() { return m_IP; }
 	void setIP( UnsignedInt IP ) { m_IP = IP; }
+	Bool supportsBroadcast() const { return m_supportsBroadcast; }
+	void setSupportsBroadcast( Bool supportsBroadcast ) { m_supportsBroadcast = supportsBroadcast; }
 	EnumeratedIP *getNext() { return m_next; }
 	void setNext( EnumeratedIP *next ) { m_next = next; }
 
@@ -51,6 +53,7 @@ protected:
 	AsciiString m_IPstring;
 	UnsignedInt m_IP;
 	EnumeratedIP *m_next;
+	Bool m_supportsBroadcast;
 };
 EMPTY_DTOR(EnumeratedIP)
 
@@ -67,10 +70,11 @@ public:
 	~IPEnumeration();
 
 	EnumeratedIP * getAddresses();		///< Return a linked list of local IP addresses
+	UnsignedInt getLANAddress( UnsignedInt preferredIP );
 	AsciiString getMachineName();			///< Return the Network Neighborhood machine name
 
 protected:
-	void addNewIP( UnsignedByte a, UnsignedByte b, UnsignedByte c, UnsignedByte d );
+	void addNewIP( UnsignedByte a, UnsignedByte b, UnsignedByte c, UnsignedByte d, Bool supportsBroadcast = false );
 
 	EnumeratedIP *m_IPlist;
 	Bool m_isWinsockInitialized;
